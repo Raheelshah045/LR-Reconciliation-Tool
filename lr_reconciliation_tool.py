@@ -288,7 +288,8 @@ def process(send_path, recv_path, stmt_path, out_path):
     balanced_count = 0
     for key, x in sorted(summary.items()):
         net = x['credit'] - x['debit']
-        outstanding = max(abs(net), x['amount_variance'])
+        unmatched_exposure = (x['debit'] + x['credit']) if x['unmatched_rows'] else Decimal('0')
+        outstanding = max(abs(net), x['amount_variance'], unmatched_exposure)
         is_balanced = bool(x['debit_rows'] and x['credit_rows'] and net == 0 and x['amount_variance'] == 0 and x['unmatched_rows'] == 0)
         state = 'RECONCILED' if is_balanced else ('AMOUNT MISMATCH' if x['mismatch_rows'] else 'OUTSTANDING')
         if is_balanced: balanced_count += 1

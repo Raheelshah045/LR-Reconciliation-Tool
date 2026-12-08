@@ -34,8 +34,12 @@ jobs:
           $ErrorActionPreference = "Stop"
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/pyexcel/pyexcel-xlsbr/master/tests/fixtures/date_field.xlsb" -OutFile "sample-test.xlsb"
           if (!(Test-Path "sample-test.xlsb") -or (Get-Item "sample-test.xlsb").Length -lt 1000) { throw "XLSB test fixture download failed or file is incomplete." }
+          Remove-Item "sample-test.xlsb.selftest-ok","sample-test.xlsb.selftest-error.txt" -ErrorAction SilentlyContinue
           & ".\\dist\\LR_Reconciliation_Tool.exe" --self-test-xlsb ".\\sample-test.xlsb"
-          if ($LASTEXITCODE -ne 0) { throw "Frozen EXE failed the real XLSB parsing test. Exit code: $LASTEXITCODE" }
+          if (!(Test-Path "sample-test.xlsb.selftest-ok")) {
+            if (Test-Path "sample-test.xlsb.selftest-error.txt") { Get-Content "sample-test.xlsb.selftest-error.txt" | Write-Error }
+            throw "Frozen EXE did not complete the real XLSB parsing test."
+          }
 
       - name: Verify XLSB module is bundled
         run: pyi-archive_viewer -l dist\\LR_Reconciliation_Tool.exe > archive-list.txt && findstr /i pyxlsb archive-list.txt

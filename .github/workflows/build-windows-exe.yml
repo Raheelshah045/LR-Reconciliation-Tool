@@ -28,6 +28,15 @@ jobs:
         run: pyinstaller --clean --noconfirm --onefile --windowed --name LR_Reconciliation_Tool --hidden-import=pyxlsb --collect-all pyxlsb lr_reconciliation_tool.py
         shell: cmd
 
+      - name: Test frozen EXE against a real XLSB workbook
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/pyexcel/pyexcel-xlsbr/master/tests/fixtures/date_field.xlsb" -OutFile "sample-test.xlsb"
+          if (!(Test-Path "sample-test.xlsb") -or (Get-Item "sample-test.xlsb").Length -lt 1000) { throw "XLSB test fixture download failed or file is incomplete." }
+          & ".\\dist\\LR_Reconciliation_Tool.exe" --self-test-xlsb ".\\sample-test.xlsb"
+          if ($LASTEXITCODE -ne 0) { throw "Frozen EXE failed the real XLSB parsing test. Exit code: $LASTEXITCODE" }
+
       - name: Verify XLSB module is bundled
         run: pyi-archive_viewer -l dist\\LR_Reconciliation_Tool.exe > archive-list.txt && findstr /i pyxlsb archive-list.txt
         shell: cmd

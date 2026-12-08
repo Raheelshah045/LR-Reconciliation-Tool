@@ -259,7 +259,7 @@ def process(send_path, recv_path, stmt_path, out_path):
             })
 
     send_ag_by_key = {}
-    for rr in range(2, send.max_row + 1):
+    for rr in range(s_header_row + 1, send.max_row + 1):
         key = norm(send.cell(rr, s_key).value)
         value = norm(send.cell(rr, s_ag).value)
         if key and value:
@@ -273,7 +273,7 @@ def process(send_path, recv_path, stmt_path, out_path):
                 send_by_ag.setdefault(tid, []).append((key, record['amount']))
 
     recv_by_ag = {}
-    for rr in range(2, recv.max_row + 1):
+    for rr in range(r_header_row + 1, recv.max_row + 1):
         tid = norm(recv.cell(rr, r_ag).value)
         key = norm(recv.cell(rr, r_key).value)
         if tid and key:

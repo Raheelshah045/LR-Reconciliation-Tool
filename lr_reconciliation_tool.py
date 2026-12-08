@@ -165,14 +165,15 @@ def process(send_path, recv_path, stmt_path, out_path):
     send_by_send = {}
     for row in range(2, send.max_row + 1):
         key = norm(send.cell(row, s_key).value)
-        if key:
-            send_by_send[key] = {'ag': recv_by_send.get(key) or send.cell(row, s_ag).value, 'amount': send.cell(row, s_amt).value}
+        if key and key not in send_by_send:
+            # Preserve the original Send AG_SEND_TXN_ID for credit-side TID matching.
+            send_by_send[key] = {'ag': send.cell(row, s_ag).value, 'amount': send.cell(row, s_amt).value}
 
     # Receive's blank column M <- Send column R (AG_SEND_TXN_ID), keyed by LR_SEND_TXN_ID.
     send_ag_by_key = {}
     for row in range(2, send.max_row + 1):
         key = norm(send.cell(row, s_key).value)
-        if key and key not in send_ag_by_key: send_ag_by_key[key] = recv_by_send.get(key) or send.cell(row, s_ag).value
+        if key and key not in send_ag_by_key: send_ag_by_key[key] = send.cell(row, s_ag).value
 
     # Build transaction-ID indexes from the report-side AG IDs.
     send_by_ag = {}

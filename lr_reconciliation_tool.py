@@ -331,8 +331,8 @@ def process(send_path, recv_path, stmt_path, out_path):
     narration_col = h['NARRATION']
     debit_col = h['DEBIT']
     credit_col = h['CREDIT']
-    sender_col = h['SENDER ID']
-    receiver_col = h['RECEIVER ID']
+    sender_col = h[header_key('SENDER ID')]
+    receiver_col = h[header_key('RECEIVER ID')]
     comments_col = h.get('COMMENTS')
     start_row = header_row + 1
 

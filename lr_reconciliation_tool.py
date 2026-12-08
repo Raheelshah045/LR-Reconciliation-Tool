@@ -339,7 +339,7 @@ def process(send_path, recv_path, stmt_path, out_path):
 
         if tid and side == 'DEBIT':
             candidates = recv_by_ag.get(tid, [])
-            unique = {(key, str(amount)) for key, amount in candidates}
+            unique = {(key, str(num(amount))) for key, amount in candidates}
             if len(unique) == 1:
                 matched_key, amount_text = next(iter(unique))
                 report_amount = num(amount_text)
@@ -349,10 +349,10 @@ def process(send_path, recv_path, stmt_path, out_path):
                 status = 'AMBIGUOUS REPORT ID'
         elif tid and side == 'CREDIT':
             candidates = send_by_ag.get(tid, [])
-            unique = {(key, str(amount)) for key, amount in candidates}
+            unique = {(key, str(num(amount))) for key, amount in candidates}
             if len(unique) == 1:
                 matched_key, amount_text = next(iter(unique))
-                report_amount = Decimal(amount_text)
+                report_amount = num(amount_text)
                 receiver_id = matched_key
                 status = 'MATCHED' if credit == report_amount else 'AMOUNT MISMATCH'
             elif len(unique) > 1:

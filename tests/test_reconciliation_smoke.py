@@ -2,6 +2,7 @@
 import os
 import tempfile
 import sys
+import subprocess
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from openpyxl import Workbook, load_workbook
 from lr_reconciliation_tool import process
@@ -16,6 +17,7 @@ def make_book(path, rows):
 
 
 def main():
+    exe_path = sys.argv[1] if len(sys.argv) > 1 else None
     with tempfile.TemporaryDirectory() as tmp:
         send_path = os.path.join(tmp, "send.xlsx")
         receive_path = os.path.join(tmp, "receive.xlsx")
@@ -79,6 +81,23 @@ def main():
         print("PASS: TID is extracted from the middle of narration without a TID label")
         print("PASS: unmatched TID and amount appear in Outstanding_TIDs")
         print("PASS: zero-balance reconciled groups are excluded from Outstanding_TIDs")
+
+        if exe_path:
+            exe_output = os.path.join(tmp, "frozen_exe_output.xlsx")
+            ok_marker = exe_output + ".selftest-ok"
+            error_file = exe_output + ".selftest-error.txt"
+            result = subprocess.run(
+                [exe_path, "--self-test-reconciliation", send_path, receive_path, statement_path, exe_output],
+                timeout=90,
+                check=False
+            )
+            if not os.path.exists(ok_marker):
+                details = open(error_file, encoding="utf-8").read() if os.path.exists(error_file) else f"Exit code: {result.returncode}"
+                raise AssertionError("Frozen EXE end-to-end reconciliation failed: " + details)
+            frozen = load_workbook(exe_output, data_only=True)
+            assert frozen["Outstanding_TIDs"].max_row == 2
+            assert frozen["Outstanding_TIDs"]["F2"].value == 25
+            print("PASS: frozen Windows EXE completed full reconciliation and generated outstanding TID summary")
 
 
 if __name__ == "__main__":

@@ -25,13 +25,35 @@ def num(v):
     try: return Decimal(str(v).replace(',', '').strip())
     except (InvalidOperation, ValueError): return Decimal('0')
 
+def header_key(value):
+    return re.sub(r'[^A-Z0-9]', '', str(value or '').strip().upper())
+
 def header_map(ws, row=1):
-    return {str(c.value).strip().upper(): c.column for c in ws[row] if c.value is not None}
+    return {header_key(cell.value): cell.column for cell in ws[row] if cell.value is not None}
 
 def required(h, names, label):
-    for n in names:
-        if n.upper() in h: return h[n.upper()]
+    for name in names:
+        key = header_key(name)
+        if key in h:
+            return h[key]
     raise ValueError(f"{label}: required column not found. Expected one of: {', '.join(names)}")
+
+def find_report_header(ws, required_columns, label, scan_rows=30):
+    """Find report headers even when title/blank rows precede them."""
+    for row in range(1, min(ws.max_row, scan_rows) + 1):
+        mapping = header_map(ws, row)
+        if all(any(header_key(alias) in mapping for alias in aliases)
+               for aliases in required_columns.values()):
+            columns = {
+                name: required(mapping, aliases, label)
+                for name, aliases in required_columns.items()
+            }
+            return row, columns
+    expected = '; '.join(' / '.join(aliases) for aliases in required_columns.values())
+    raise ValueError(
+        f"{label}: could not locate a complete header row in the first {scan_rows} rows. "
+        f"Expected columns: {expected}. Check the report's header names and row."
+    )
 
 def extract_tid(*texts):
     # Explicit TID token first; legacy EB references are a fallback.
@@ -203,26 +225,32 @@ def process(send_path, recv_path, stmt_path, out_path):
     stwb = load_input_workbook(stmt_path)
     send = swb[swb.sheetnames[0]]
     recv = rwb[rwb.sheetnames[0]]
-    sh = header_map(send)
-    rh = header_map(recv)
-    s_key = required(sh, ['LR_SEND_TXN_ID'], 'Send report')
-    s_ag = required(sh, ['AG_SEND_TXN_ID'], 'Send report')
-    s_amt = required(sh, ['LR_AMOUNT'], 'Send report')
-    r_key = required(rh, ['LR_SEND_TXN_ID'], 'Receive report')
-    r_ag = required(rh, ['AG_RECV_TXN_ID'], 'Receive report')
-    r_amt = required(rh, ['LR_AMOUNT'], 'Receive report')
+    s_header_row, send_cols = find_report_header(send, {
+        'key': ['LR_SEND_TXN_ID', 'LR SEND TXN ID'],
+        'ag': ['AG_SEND_TXN_ID', 'AG SEND TXN ID'],
+        'amount': ['LR_AMOUNT', 'LR AMOUNT', 'LR AMT', 'LR AMOUNT (PKR)',
+                   'LR AMT (PKR)', 'LR_TXN_AMOUNT', 'LR_TRANSACTION_AMOUNT']
+    }, 'Send report')
+    r_header_row, recv_cols = find_report_header(recv, {
+        'key': ['LR_SEND_TXN_ID', 'LR SEND TXN ID'],
+        'ag': ['AG_RECV_TXN_ID', 'AG RECV TXN ID'],
+        'amount': ['LR_AMOUNT', 'LR AMOUNT', 'LR AMT', 'LR AMOUNT (PKR)',
+                   'LR AMT (PKR)', 'LR_TXN_AMOUNT', 'LR_TRANSACTION_AMOUNT']
+    }, 'Receive report')
+    s_key, s_ag, s_amt = send_cols['key'], send_cols['ag'], send_cols['amount']
+    r_key, r_ag, r_amt = recv_cols['key'], recv_cols['ag'], recv_cols['amount']
 
     # Keep every candidate. Duplicate AG references are not silently resolved by
     # taking the first row: they are treated as ambiguous unless all rows agree.
     recv_by_send = {}
-    for rr in range(2, recv.max_row + 1):
+    for rr in range(r_header_row + 1, recv.max_row + 1):
         key = norm(recv.cell(rr, r_key).value)
         value = norm(recv.cell(rr, r_ag).value)
         if key and value:
             recv_by_send.setdefault(key, set()).add(value)
 
     send_by_key = {}
-    for rr in range(2, send.max_row + 1):
+    for rr in range(s_header_row + 1, send.max_row + 1):
         key = norm(send.cell(rr, s_key).value)
         if key:
             send_by_key.setdefault(key, []).append({
@@ -260,8 +288,8 @@ def process(send_path, recv_path, stmt_path, out_path):
     out_send = copy_sheet(send, stwb, 'Send_Report')
     out_recv = copy_sheet(recv, stwb, 'Receive_Report')
 
-    out_send.cell(1, s_ag).value = 'AG_SEND_TXN_ID'
-    for rr in range(2, out_send.max_row + 1):
+    out_send.cell(s_header_row, s_ag).value = 'AG_SEND_TXN_ID'
+    for rr in range(s_header_row + 1, out_send.max_row + 1):
         key = norm(out_send.cell(rr, s_key).value)
         values = recv_by_send.get(key, set()) if key else set()
         if len(values) == 1:
@@ -270,14 +298,14 @@ def process(send_path, recv_path, stmt_path, out_path):
             out_send.cell(rr, s_ag).value = None
 
     recv_out_col = 13
-    out_recv.cell(1, recv_out_col).value = 'AG_SEND_TXN_ID'
-    for rr in range(2, out_recv.max_row + 1):
+    out_recv.cell(r_header_row, recv_out_col).value = 'AG_SEND_TXN_ID'
+    for rr in range(r_header_row + 1, out_recv.max_row + 1):
         key = norm(out_recv.cell(rr, r_key).value)
         values = send_ag_by_key.get(key, set()) if key else set()
         out_recv.cell(rr, recv_out_col).value = next(iter(values)) if len(values) == 1 else None
 
-    style_header(out_send)
-    style_header(out_recv)
+    style_header(out_send, s_header_row)
+    style_header(out_recv, r_header_row)
 
     ws = stwb[stwb.sheetnames[0]]
     header_row = None

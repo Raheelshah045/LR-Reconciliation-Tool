@@ -1,0 +1,75 @@
+"""Synthetic end-to-end regression test for LR reconciliation business mapping."""
+import os
+import tempfile
+from openpyxl import Workbook, load_workbook
+from lr_reconciliation_tool import process
+
+
+def make_book(path, rows):
+    wb = Workbook()
+    ws = wb.active
+    for row in rows:
+        ws.append(row)
+    wb.save(path)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        send_path = os.path.join(tmp, "send.xlsx")
+        receive_path = os.path.join(tmp, "receive.xlsx")
+        statement_path = os.path.join(tmp, "statement.xlsx")
+        output_path = os.path.join(tmp, "output.xlsx")
+
+        make_book(send_path, [
+            ["LR_SEND_TXN_ID", "AG_SEND_TXN_ID", "LR_AMOUNT"],
+            ["LR001", "11111111111", 100.00],
+        ])
+        make_book(receive_path, [
+            ["LR_SEND_TXN_ID", "AG_RECV_TXN_ID", "LR_AMOUNT"],
+            ["LR001", "22222222222", 100.00],
+        ])
+        make_book(statement_path, [
+            ["NARRATION", "CREDIT", "DEBIT", "COMMENTS"],
+            ["TID: 22222222222 debit settlement", None, 100.00, None],
+            ["TID: 11111111111 credit settlement", 100.00, None, None],
+            ["TID: 33333333333 unmatched credit", 25.00, None, None],
+        ])
+
+        groups, exceptions, balanced = process(
+            send_path, receive_path, statement_path, output_path
+        )
+        assert (groups, exceptions, balanced) == (1, 1, 1), (
+            f"Unexpected totals: groups={groups}, exceptions={exceptions}, balanced={balanced}"
+        )
+
+        out = load_workbook(output_path, data_only=True)
+        raw = out[out.sheetnames[0]]
+        headers = {str(c.value).strip().upper(): c.column for c in raw[1] if c.value}
+        assert raw.cell(2, headers["SENDER TXN ID"]).value == "LR001"
+        assert raw.cell(3, headers["RECEIVER TXN ID"]).value == "LR001"
+        assert raw.cell(2, headers["MATCH STATUS"]).value == "MATCHED"
+        assert raw.cell(3, headers["MATCH STATUS"]).value == "MATCHED"
+        assert raw.cell(4, headers["MATCH STATUS"]).value == "LOOKUP NOT FOUND"
+        assert raw.cell(2, headers["AMOUNT DIFFERENCE"]).value == 0
+        assert raw.cell(3, headers["AMOUNT DIFFERENCE"]).value == 0
+
+        send_out = out["Send_Report"]
+        receive_out = out["Receive_Report"]
+        assert send_out["B2"].value == "22222222222", "Send lookup must return Receive AG_RECV_TXN_ID"
+        assert receive_out["M2"].value == "11111111111", "Receive M lookup must return original Send AG_SEND_TXN_ID"
+
+        summary = out["Reconciliation_Summary"]
+        assert summary["G2"].value == "BALANCED"
+        exception_sheet = out["Exceptions"]
+        assert exception_sheet.max_row == 2
+        assert exception_sheet["F2"].value == "LOOKUP NOT FOUND"
+
+        print("PASS: Send/Receive exact-match lookups")
+        print("PASS: debit maps to sender LR transaction ID")
+        print("PASS: credit maps to receiver LR transaction ID")
+        print("PASS: amount differences and balanced summary")
+        print("PASS: unmatched TID is captured in Exceptions")
+
+
+if __name__ == "__main__":
+    main()

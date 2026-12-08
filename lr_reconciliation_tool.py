@@ -53,7 +53,17 @@ def extract_tid_from_known(*texts, known_tids=()):
         for match in re.finditer(r'(?<!\d)(\d{5,20})(?!\d)', str(value)):
             if match.group(1) in known:
                 return match.group(1)
-    return extract_tid(*texts)
+    explicit = extract_tid(*texts)
+    if explicit:
+        return explicit
+    # If no known ID or explicit TID label exists, retain a plausible 9-16 digit
+    # reference as an unmatched TID so it appears in the outstanding report.
+    for value in texts:
+        if value is None: continue
+        match = re.search(r'(?<!\\d)(\\d{9,16})(?!\\d)', str(value))
+        if match:
+            return match.group(1)
+    return ''
 
 
 def copy_sheet(src, dest, title):

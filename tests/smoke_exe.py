@@ -122,7 +122,7 @@ def main():
         # Test 3: a random unlabelled number must not be guessed as a TID.
         case = root / "unknown_number"
         case.mkdir()
-        rows = [["2026-12-01", "payment reference 123456789012", 25, 0, ""]]
+        rows = [["2026-12-01", "payment transfer 123456789012", 25, 0, ""]]
         paths = make_workbooks(case, statement_rows=rows)
         wb = run_tool(executable, paths)
         statement = wb["Settlement"]

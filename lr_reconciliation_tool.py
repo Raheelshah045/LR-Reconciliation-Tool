@@ -164,12 +164,47 @@ def load_input_workbook(path, data_only=False):
         "CSV, PDF, HTML, password-protected and renamed files are not supported."
     )
 
+def clean_ref(value):
+    """Canonical form used only for transaction-reference comparison."""
+    return re.sub(r'[^A-Z0-9]', '', norm(value).upper())
+
+
+def locate_known_tid(texts, known_tids):
+    """Find a known report ID anywhere in narration/comments, even without a TID label."""
+    combined = ' | '.join(str(v) for v in texts if v is not None and str(v).strip())
+    if not combined:
+        return '', 'TID NOT FOUND'
+    matches = []
+    for tid in known_tids:
+        token = clean_ref(tid)
+        if not token:
+            continue
+        # Permit spaces/punctuation between ID characters, but require token boundaries.
+        pattern = r'(?<![A-Z0-9])' + r'[\W_]*'.join(re.escape(ch) for ch in token) + r'(?![A-Z0-9])'
+        if re.search(pattern, combined, re.I):
+            matches.append(tid)
+    if len(matches) == 1:
+        return matches[0], ''
+    if len(matches) > 1:
+        return '', 'AMBIGUOUS TID'
+    # A labelled but report-unknown reference is retained for an unmatched Summary item.
+    labelled = re.search(
+        r'\b(?:TID|TXN|TRANSACTION|REF|REFERENCE)\s*[:#=-]?\s*([A-Z0-9][A-Z0-9./_-]{4,})',
+        combined, re.I
+    )
+    if labelled:
+        return labelled.group(1).strip(' .,/_-'), ''
+    return '', 'TID NOT FOUND'
+
+
 def process(send_path, recv_path, stmt_path, out_path):
     swb = load_input_workbook(send_path, data_only=True)
     rwb = load_input_workbook(recv_path, data_only=True)
     stwb = load_input_workbook(stmt_path)
-    send = swb[swb.sheetnames[0]]; recv = rwb[rwb.sheetnames[0]]
-    sh = header_map(send); rh = header_map(recv)
+    send = swb[swb.sheetnames[0]]
+    recv = rwb[rwb.sheetnames[0]]
+    sh = header_map(send)
+    rh = header_map(recv)
     s_key = required(sh, ['LR_SEND_TXN_ID'], 'Send report')
     s_ag = required(sh, ['AG_SEND_TXN_ID'], 'Send report')
     s_amt = required(sh, ['LR_AMOUNT'], 'Send report')
@@ -177,157 +212,271 @@ def process(send_path, recv_path, stmt_path, out_path):
     r_ag = required(rh, ['AG_RECV_TXN_ID'], 'Receive report')
     r_amt = required(rh, ['LR_AMOUNT'], 'Receive report')
 
-    # VLOOKUP equivalent: Send AG_SEND_TXN_ID <- Receive AG_RECV_TXN_ID using LR_SEND_TXN_ID.
+    # Keep every candidate. Duplicate AG references are not silently resolved by
+    # taking the first row: they are treated as ambiguous unless all rows agree.
     recv_by_send = {}
-    for row in range(2, recv.max_row + 1):
-        key = norm(recv.cell(row, r_key).value)
-        if key and key not in recv_by_send: recv_by_send[key] = recv.cell(row, r_ag).value
-    send_by_send = {}
-    for row in range(2, send.max_row + 1):
-        key = norm(send.cell(row, s_key).value)
-        if key and key not in send_by_send:
-            # Preserve the original Send AG_SEND_TXN_ID for credit-side TID matching.
-            send_by_send[key] = {'ag': send.cell(row, s_ag).value, 'amount': send.cell(row, s_amt).value}
+    for rr in range(2, recv.max_row + 1):
+        key = norm(recv.cell(rr, r_key).value)
+        if key:
+            recv_by_send.setdefault(key, recv.cell(rr, r_ag).value)
 
-    # Receive's blank column M <- Send column R (AG_SEND_TXN_ID), keyed by LR_SEND_TXN_ID.
+    send_by_key = {}
+    for rr in range(2, send.max_row + 1):
+        key = norm(send.cell(rr, s_key).value)
+        if key:
+            send_by_key.setdefault(key, []).append({
+                'ag': send.cell(rr, s_ag).value,
+                'amount': send.cell(rr, s_amt).value
+            })
+
     send_ag_by_key = {}
-    for row in range(2, send.max_row + 1):
-        key = norm(send.cell(row, s_key).value)
-        if key and key not in send_ag_by_key: send_ag_by_key[key] = send.cell(row, s_ag).value
+    for rr in range(2, send.max_row + 1):
+        key = norm(send.cell(rr, s_key).value)
+        if key:
+            send_ag_by_key.setdefault(key, send.cell(rr, s_ag).value)
 
-    # Build transaction-ID indexes from the report-side AG IDs.
     send_by_ag = {}
-    for key, obj in send_by_send.items():
-        ag = norm(obj['ag'])
-        if ag and ag not in send_by_ag: send_by_ag[ag] = (key, obj['amount'])
-    recv_by_ag = {}
-    for row in range(2, recv.max_row + 1):
-        ag = norm(recv.cell(row, r_ag).value)
-        key = norm(recv.cell(row, r_key).value)
-        if ag and key and ag not in recv_by_ag: recv_by_ag[ag] = (key, recv.cell(row, r_amt).value)
-    known_tids = set(send_by_ag) | set(recv_by_ag)
+    for key, records in send_by_key.items():
+        for record in records:
+            tid = norm(record['ag'])
+            if tid:
+                send_by_ag.setdefault(tid, []).append((key, record['amount']))
 
-    # Preserve source files as tabs in the output statement workbook.
-    for title in ['Send_Report', 'Receive_Report']:
-        if title in stwb.sheetnames: del stwb[title]
+    recv_by_ag = {}
+    for rr in range(2, recv.max_row + 1):
+        tid = norm(recv.cell(rr, r_ag).value)
+        key = norm(recv.cell(rr, r_key).value)
+        if tid and key:
+            recv_by_ag.setdefault(tid, []).append((key, recv.cell(rr, r_amt).value))
+
+    known_tids = sorted(set(send_by_ag) | set(recv_by_ag), key=lambda x: len(clean_ref(x)), reverse=True)
+
+    # Output workbook has exactly the three working input tabs, Summary and Reconciled.
+    for title in ['Send_Report', 'Receive_Report', 'Summary', 'Reconciled', 'Exceptions', 'Outstanding_TIDs', 'Reconciliation_Summary']:
+        if title in stwb.sheetnames:
+            del stwb[title]
     out_send = copy_sheet(send, stwb, 'Send_Report')
     out_recv = copy_sheet(recv, stwb, 'Receive_Report')
-    # Write the two lookup results into the output copies (values, exact-match logic).
+
     out_send.cell(1, s_ag).value = 'AG_SEND_TXN_ID'
     for rr in range(2, out_send.max_row + 1):
-        k = norm(out_send.cell(rr, s_key).value)
-        out_send.cell(rr, s_ag).value = (recv_by_send.get(k) or out_send.cell(rr, s_ag).value) if k else None
-    recv_out_col = 13  # Column M, the blank lookup column in the supplied Receive report.
+        key = norm(out_send.cell(rr, s_key).value)
+        value = recv_by_send.get(key) if key else None
+        if value not in (None, ''):
+            out_send.cell(rr, s_ag).value = value
+
+    recv_out_col = 13
     out_recv.cell(1, recv_out_col).value = 'AG_SEND_TXN_ID'
     for rr in range(2, out_recv.max_row + 1):
-        k = norm(out_recv.cell(rr, r_key).value)
-        out_recv.cell(rr, recv_out_col).value = send_ag_by_key.get(k) if k else None
-    style_header(out_send); style_header(out_recv)
+        key = norm(out_recv.cell(rr, r_key).value)
+        out_recv.cell(rr, recv_out_col).value = send_ag_by_key.get(key) if key else None
+
+    style_header(out_send)
+    style_header(out_recv)
+
     ws = stwb[stwb.sheetnames[0]]
-    # Raw statement header may be row 9 (bank export) or row 1 (processed format).
-    header_row = None; h = None
+    header_row = None
+    h = None
     for rr in range(1, min(ws.max_row, 20) + 1):
         hm = header_map(ws, rr)
-        if 'NARRATION' in hm and ('DEBIT' in hm or 'CREDIT' in hm): header_row, h = rr, hm; break
-    if header_row is None: raise ValueError('Settlement statement: could not locate NARRATION / DEBIT / CREDIT headers.')
-    narration_col = h['NARRATION']; credit_col = required(h, ['CREDIT'], 'Settlement statement')
-    debit_col = required(h, ['DEBIT'], 'Settlement statement')
+        if 'NARRATION' in hm and 'DEBIT' in hm and 'CREDIT' in hm:
+            header_row, h = rr, hm
+            break
+    if header_row is None:
+        raise ValueError('Settlement statement: could not locate NARRATION, DEBIT and CREDIT headers.')
+
+    # Place the sender/receiver reference columns immediately after their amount columns.
+    ws.insert_cols(h['DEBIT'] + 1)
+    h = header_map(ws, header_row)
+    ws.cell(header_row, h['DEBIT'] + 1).value = 'SENDER ID'
+    h = header_map(ws, header_row)
+    ws.insert_cols(h['CREDIT'] + 1)
+    h = header_map(ws, header_row)
+    ws.cell(header_row, h['CREDIT'] + 1).value = 'RECEIVER ID'
+
+    h = header_map(ws, header_row)
+    narration_col = h['NARRATION']
+    debit_col = h['DEBIT']
+    credit_col = h['CREDIT']
+    sender_col = h['SENDER ID']
+    receiver_col = h['RECEIVER ID']
     comments_col = h.get('COMMENTS')
     start_row = header_row + 1
-    # Add working fields at the end; do not overwrite original statement columns.
-    extras = ['TID', 'SENDER TXN ID', 'RECEIVER TXN ID', 'MATCHED LR SEND TXN ID', 'REPORT AMOUNT', 'AMOUNT DIFFERENCE', 'MATCH STATUS']
-    start_col = ws.max_column + 1
-    existing = {str(c.value).strip().upper(): c.column for c in ws[header_row] if c.value}
-    cols = {}
-    for i, name in enumerate(extras):
-        col = existing.get(name, start_col + i)
-        cols[name] = col
-        ws.cell(header_row, col).value = name
-    summary = defaultdict(lambda: {'debit': Decimal('0'), 'credit': Decimal('0'), 'debit_rows': 0, 'credit_rows': 0, 'tids': set(), 'amount_variance': Decimal('0'), 'unmatched_rows': 0, 'mismatch_rows': 0})
-    exceptions = []
-    for row in range(start_row, ws.max_row + 1):
-        narr = ws.cell(row, narration_col).value
-        comm = ws.cell(row, comments_col).value if comments_col else None
-        if narr is None and comm is None and ws.cell(row, credit_col).value is None and ws.cell(row, debit_col).value is None: continue
-        tid = extract_tid_from_known(narr, comm, known_tids=known_tids)
-        cr = num(ws.cell(row, credit_col).value); dr = num(ws.cell(row, debit_col).value)
-        side = 'DEBIT' if dr != 0 else ('CREDIT' if cr != 0 else '')
-        sender_id = receiver_id = matched_key = report_amt = None
-        status = 'NO AMOUNT SIDE' if not side else 'TID NOT FOUND' if not tid else 'LOOKUP NOT FOUND'
-        if tid and side == 'DEBIT':
-            # Debit-side TID is the receiver AG transaction reference; map to LR_SEND_TXN_ID.
-            found = recv_by_ag.get(tid)
-            if found:
-                matched_key, report_amt = found
-                sender_id = matched_key
-                status = 'MATCHED' if dr == num(report_amt) else 'AMOUNT MISMATCH'
-        elif tid and side == 'CREDIT':
-            # Credit-side TID is the sender AG transaction reference; map to LR_SEND_TXN_ID.
-            found = send_by_ag.get(tid)
-            if found:
-                matched_key, report_amt = found
-                receiver_id = matched_key
-                status = 'MATCHED' if cr == num(report_amt) else 'AMOUNT MISMATCH'
-        diff = (dr if side == 'DEBIT' else cr) - num(report_amt) if report_amt is not None else None
-        vals = {'TID': tid or None, 'SENDER TXN ID': sender_id, 'RECEIVER TXN ID': receiver_id,
-                'MATCHED LR SEND TXN ID': matched_key, 'REPORT AMOUNT': float(num(report_amt)) if report_amt is not None else None,
-                'AMOUNT DIFFERENCE': float(diff) if diff is not None else None, 'MATCH STATUS': status}
-        for name, value in vals.items(): ws.cell(row, cols[name]).value = value
-        # Matched rows group by LR transaction ID. Unmatched rows stay visible under their TID.
-        group_key = matched_key if matched_key else (f'UNMATCHED TID: {tid}' if tid else f'NO TID - ROW {row}')
-        x = summary[group_key]
-        if tid: x['tids'].add(tid)
-        if side == 'DEBIT':
-            x['debit'] += dr; x['debit_rows'] += 1
-        elif side == 'CREDIT':
-            x['credit'] += cr; x['credit_rows'] += 1
-        if report_amt is not None and diff is not None and diff != 0:
-            x['amount_variance'] += abs(diff)
-            x['mismatch_rows'] += 1
-        if not matched_key:
-            x['unmatched_rows'] += 1
-        if status != 'MATCHED': exceptions.append([row, tid, side, float(dr if side=='DEBIT' else cr), matched_key, status, narr])
 
-    # Create/update summary and exception tabs.
-    for name in ['Reconciliation_Summary', 'Exceptions']:
-        if name in stwb.sheetnames: del stwb[name]
-    sm = stwb.create_sheet('Reconciliation_Summary')
-    headers = ['RECONCILIATION KEY', 'TID(S)', 'TOTAL DEBIT', 'TOTAL CREDIT', 'NET DIFFERENCE (CREDIT - DEBIT)', 'AMOUNT VARIANCE', 'OUTSTANDING AMOUNT', 'DEBIT ROWS', 'CREDIT ROWS', 'STATUS']
-    sm.append(headers)
-    outstanding_rows = []
-    balanced_count = 0
-    for key, x in sorted(summary.items()):
-        net = x['credit'] - x['debit']
-        unmatched_exposure = (x['debit'] + x['credit']) if x['unmatched_rows'] else Decimal('0')
-        outstanding = max(abs(net), x['amount_variance'], unmatched_exposure)
-        is_balanced = bool(x['debit_rows'] and x['credit_rows'] and net == 0 and x['amount_variance'] == 0 and x['unmatched_rows'] == 0)
-        state = 'RECONCILED' if is_balanced else ('AMOUNT MISMATCH' if x['mismatch_rows'] else 'OUTSTANDING')
-        if is_balanced: balanced_count += 1
-        tids = ', '.join(sorted(x['tids']))
-        sm.append([key, tids, float(x['debit']), float(x['credit']), float(net), float(x['amount_variance']), float(outstanding), x['debit_rows'], x['credit_rows'], state])
-        if not is_balanced:
-            outstanding_rows.append([key, tids, float(x['debit']), float(x['credit']), float(net), float(outstanding), state])
-    style_header(sm)
-    for col, width in enumerate([28,28,16,16,30,20,22,14,14,20],1): sm.column_dimensions[get_column_letter(col)].width = width
-    sm.auto_filter.ref = sm.dimensions
-    # Filter-ready pivot-style list of non-zero / unreconciled transaction IDs.
-    ot = stwb.create_sheet('Outstanding_TIDs')
-    ot.append(['RECONCILIATION KEY', 'TID(S)', 'TOTAL DEBIT', 'TOTAL CREDIT', 'NET DIFFERENCE', 'OUTSTANDING AMOUNT', 'STATUS'])
-    for item in outstanding_rows: ot.append(item)
-    style_header(ot)
-    for col, width in enumerate([28,28,16,16,20,22,20],1): ot.column_dimensions[get_column_letter(col)].width = width
-    ex = stwb.create_sheet('Exceptions')
-    ex.append(['STATEMENT ROW', 'TID', 'SIDE', 'STATEMENT AMOUNT', 'LR_SEND_TXN_ID', 'EXCEPTION', 'NARRATION'])
-    for item in exceptions: ex.append(item)
-    style_header(ex)
-    for col, width in enumerate([15,16,12,20,20,22,75],1): ex.column_dimensions[get_column_letter(col)].width = width
-    # Style working headers and widths.
+    extras = ['TID', 'MATCHED LR SEND TXN ID', 'REPORT AMOUNT', 'AMOUNT DIFFERENCE', 'MATCH STATUS']
+    cols = {'SENDER ID': sender_col, 'RECEIVER ID': receiver_col}
+    next_col = ws.max_column + 1
+    for name in extras:
+        cols[name] = next_col
+        ws.cell(header_row, next_col).value = name
+        next_col += 1
+
+    groups = defaultdict(lambda: {
+        'debit': Decimal('0'), 'credit': Decimal('0'),
+        'debit_rows': 0, 'credit_rows': 0, 'tids': set(),
+        'variance': Decimal('0'), 'unmatched': 0, 'mismatches': 0
+    })
+    ambiguous_rows = []
+    total_data_rows = 0
+
+    for row in range(start_row, ws.max_row + 1):
+        narration = ws.cell(row, narration_col).value
+        comments = ws.cell(row, comments_col).value if comments_col else None
+        debit = num(ws.cell(row, debit_col).value)
+        credit = num(ws.cell(row, credit_col).value)
+        if narration is None and comments is None and debit == 0 and credit == 0:
+            continue
+        total_data_rows += 1
+
+        side = 'DEBIT' if debit != 0 else ('CREDIT' if credit != 0 else '')
+        tid, tid_issue = locate_known_tid((narration, comments), known_tids)
+        matched_key = None
+        report_amount = None
+        sender_id = None
+        receiver_id = None
+        status = 'NO AMOUNT SIDE' if not side else (tid_issue or 'LOOKUP NOT FOUND')
+
+        if tid and side == 'DEBIT':
+            candidates = recv_by_ag.get(tid, [])
+            unique = {(key, str(amount)) for key, amount in candidates}
+            if len(unique) == 1:
+                matched_key, amount_text = next(iter(unique))
+                report_amount = Decimal(amount_text)
+                sender_id = matched_key
+                status = 'MATCHED' if debit == report_amount else 'AMOUNT MISMATCH'
+            elif len(unique) > 1:
+                status = 'AMBIGUOUS REPORT ID'
+        elif tid and side == 'CREDIT':
+            candidates = send_by_ag.get(tid, [])
+            unique = {(key, str(amount)) for key, amount in candidates}
+            if len(unique) == 1:
+                matched_key, amount_text = next(iter(unique))
+                report_amount = Decimal(amount_text)
+                receiver_id = matched_key
+                status = 'MATCHED' if credit == report_amount else 'AMOUNT MISMATCH'
+            elif len(unique) > 1:
+                status = 'AMBIGUOUS REPORT ID'
+
+        statement_amount = debit if side == 'DEBIT' else credit
+        difference = statement_amount - report_amount if report_amount is not None else None
+        ws.cell(row, sender_col).value = sender_id
+        ws.cell(row, receiver_col).value = receiver_id
+        ws.cell(row, cols['TID']).value = tid or None
+        ws.cell(row, cols['MATCHED LR SEND TXN ID']).value = matched_key
+        ws.cell(row, cols['REPORT AMOUNT']).value = float(report_amount) if report_amount is not None else None
+        ws.cell(row, cols['AMOUNT DIFFERENCE']).value = float(difference) if difference is not None else None
+        ws.cell(row, cols['MATCH STATUS']).value = status
+
+        if matched_key:
+            group_key = matched_key
+        elif tid:
+            group_key = 'UNMATCHED TID: ' + tid
+        else:
+            group_key = 'UNMATCHED STATEMENT ROW: ' + str(row)
+
+        item = groups[group_key]
+        if tid:
+            item['tids'].add(tid)
+        if side == 'DEBIT':
+            item['debit'] += debit
+            item['debit_rows'] += 1
+        elif side == 'CREDIT':
+            item['credit'] += credit
+            item['credit_rows'] += 1
+        if difference is not None and difference != 0:
+            item['variance'] += abs(difference)
+            item['mismatches'] += 1
+        if not matched_key:
+            item['unmatched'] += 1
+        if status in ('AMBIGUOUS TID', 'AMBIGUOUS REPORT ID'):
+            ambiguous_rows.append([row, tid, side, float(statement_amount), status, narration, comments])
+
+    # Debit first, then Credit, then zero/blank-side rows. Stable sorting retains
+    # the original order within each section and leaves no blank separator rows.
+    max_col = ws.max_column
+    ordered_rows = []
+    for row in range(start_row, ws.max_row + 1):
+        values = [ws.cell(row, col).value for col in range(1, max_col + 1)]
+        if not any(value is not None for value in values):
+            continue
+        d = num(values[debit_col - 1])
+        c = num(values[credit_col - 1])
+        rank = 0 if d != 0 else (1 if c != 0 else 2)
+        ordered_rows.append((rank, row, values))
+    ordered_rows.sort(key=lambda item: (item[0], item[1]))
+    for offset, (_, _, values) in enumerate(ordered_rows, start=start_row):
+        for col, value in enumerate(values, start=1):
+            ws.cell(offset, col).value = value
+    for row in range(start_row + len(ordered_rows), ws.max_row + 1):
+        for col in range(1, max_col + 1):
+            ws.cell(row, col).value = None
+
+    summary = stwb.create_sheet('Summary')
+    reconciled = stwb.create_sheet('Reconciled')
+    summary_headers = [
+        'LR_SEND_TXN_ID / REFERENCE', 'TID(S)', 'TOTAL DEBIT', 'TOTAL CREDIT',
+        'NET DIFFERENCE (CREDIT - DEBIT)', 'AMOUNT VARIANCE', 'OUTSTANDING AMOUNT',
+        'DEBIT ROWS', 'CREDIT ROWS', 'STATUS'
+    ]
+    summary.append(summary_headers)
+    reconciled.append(summary_headers)
+    summary_count = 0
+    reconciled_count = 0
+
+    for key, item in sorted(groups.items()):
+        net = item['credit'] - item['debit']
+        unmatched_exposure = item['debit'] + item['credit'] if item['unmatched'] else Decimal('0')
+        outstanding = max(abs(net), item['variance'], unmatched_exposure)
+        is_reconciled = bool(
+            item['debit_rows'] and item['credit_rows']
+            and net == 0 and item['variance'] == 0 and item['unmatched'] == 0
+        )
+        tids = ', '.join(sorted(item['tids']))
+        result_row = [
+            key, tids, float(item['debit']), float(item['credit']), float(net),
+            float(item['variance']), float(outstanding), item['debit_rows'],
+            item['credit_rows'], 'RECONCILED' if is_reconciled else (
+                'AMOUNT MISMATCH' if item['mismatches'] else 'OUTSTANDING'
+            )
+        ]
+        if is_reconciled:
+            reconciled.append(result_row)
+            reconciled_count += 1
+        else:
+            summary.append(result_row)
+            summary_count += 1
+
+    style_header(summary)
+    style_header(reconciled)
+    widths = [30, 28, 16, 16, 30, 20, 22, 14, 14, 20]
+    for sheet in (summary, reconciled):
+        for col, width in enumerate(widths, 1):
+            sheet.column_dimensions[get_column_letter(col)].width = width
+
+    # Only create a separate Exceptions tab when ambiguity is material.
+    # A handful of isolated uncertain rows remain visibly flagged in the statement
+    # and Summary; a large ambiguous batch gets a dedicated diagnostic tab.
+    ambiguity_threshold = max(5, (total_data_rows * 2 + 99) // 100)
+    if len(ambiguous_rows) >= ambiguity_threshold:
+        ex = stwb.create_sheet('Exceptions')
+        ex.append(['STATEMENT ROW', 'TID', 'SIDE', 'STATEMENT AMOUNT', 'REASON', 'NARRATION', 'COMMENTS'])
+        for entry in ambiguous_rows:
+            ex.append(entry)
+        style_header(ex)
+        for col, width in enumerate([15, 22, 12, 20, 24, 75, 50], 1):
+            ex.column_dimensions[get_column_letter(col)].width = width
+
+    # Style statement headers and set useful widths.
     for name, col in cols.items():
-        c = ws.cell(header_row, col); c.fill = PatternFill('solid', fgColor='117ABF'); c.font = Font(color='FFFFFF', bold=True)
-        ws.column_dimensions[get_column_letter(col)].width = max(18, len(name)+3)
+        cell = ws.cell(header_row, col)
+        cell.fill = PatternFill('solid', fgColor='117ABF')
+        cell.font = Font(color='FFFFFF', bold=True)
+        cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        ws.column_dimensions[get_column_letter(col)].width = max(18, len(name) + 3)
     ws.freeze_panes = f'A{start_row}'
+    ws.auto_filter.ref = ws.dimensions
     stwb.save(out_path)
-    return len(summary), len(exceptions), balanced_count
+    return len(groups), summary_count, reconciled_count, len(ambiguous_rows)
 
 class App:
     def __init__(self, root):
@@ -357,9 +506,9 @@ class App:
         if not out: return
         try:
             self.status.set('Processing... please wait.'); self.root.update_idletasks()
-            groups, exc, balanced = process(vals['send'], vals['receive'], vals['statement'], out)
-            self.status.set(f'Completed. Groups: {groups} | Balanced groups: {balanced} | Exceptions: {exc}')
-            messagebox.showinfo('Completed', f'Output saved:\n{out}\n\nTransaction groups: {groups}\nBalanced groups: {balanced}\nExceptions: {exc}')
+            groups, outstanding, reconciled, ambiguous = process(vals['send'], vals['receive'], vals['statement'], out)
+            self.status.set(f'Completed. Groups: {groups} | Summary: {outstanding} | Reconciled: {reconciled} | Ambiguous: {ambiguous}')
+            messagebox.showinfo('Completed', f'Output saved:\n{out}\n\nTransaction groups: {groups}\nSummary (outstanding): {outstanding}\nReconciled: {reconciled}\nAmbiguous rows: {ambiguous}')
         except Exception as e:
             self.status.set('Processing failed. See error details.')
             messagebox.showerror('Processing error', f'{e}\n\n{traceback.format_exc()}')

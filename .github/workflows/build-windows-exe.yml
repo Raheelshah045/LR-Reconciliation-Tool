@@ -65,7 +65,7 @@ jobs:
           Write-Host "PASS: GUI process started and remained running."
 
       - name: Run synthetic end-to-end reconciliation regression test
-        run: python tests/test_reconciliation_smoke.py
+        run: python tests/test_reconciliation_smoke.py dist\LR_Reconciliation_Tool.exe
         shell: cmd
 
       - name: Verify XLSB module is bundled

@@ -25,7 +25,11 @@ jobs:
         shell: cmd
 
       - name: Build standalone EXE
-        run: pyinstaller --clean --noconfirm --onefile --windowed --name LR_Reconciliation_Tool lr_reconciliation_tool.py
+        run: pyinstaller --clean --noconfirm --onefile --windowed --name LR_Reconciliation_Tool --hidden-import=pyxlsb --collect-all pyxlsb lr_reconciliation_tool.py
+        shell: cmd
+
+      - name: Verify XLSB module is bundled
+        run: pyi-archive_viewer -l dist\\LR_Reconciliation_Tool.exe > archive-list.txt && findstr /i pyxlsb archive-list.txt
         shell: cmd
 
       - name: Upload EXE artifact

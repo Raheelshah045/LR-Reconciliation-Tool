@@ -1,6 +1,8 @@
 """Synthetic end-to-end regression test for LR reconciliation business mapping."""
 import os
 import tempfile
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from openpyxl import Workbook, load_workbook
 from lr_reconciliation_tool import process
 

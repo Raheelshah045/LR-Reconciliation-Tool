@@ -60,7 +60,7 @@ def extract_tid_from_known(*texts, known_tids=()):
     # reference as an unmatched TID so it appears in the outstanding report.
     for value in texts:
         if value is None: continue
-        match = re.search(r'(?<!\\d)(\\d{9,16})(?!\\d)', str(value))
+        match = re.search(r'(?<!\d)(\d{9,16})(?!\d)', str(value))
         if match:
             return match.group(1)
     return ''

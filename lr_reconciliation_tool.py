@@ -37,11 +37,11 @@ def extract_tid(*texts):
     # Explicit TID token first; legacy EB references are a fallback.
     for value in texts:
         if not value: continue
-        m = re.search(r'\\bTID\\s*[:#-]?\\s*(\\d{5,})', str(value), re.I)
+        m = re.search(r'\bTID\s*[:#-]?\s*(\d{5,})', str(value), re.I)
         if m: return m.group(1)
     for value in texts:
         if not value: continue
-        m = re.search(r'\\bEB(\\d{9})\\b', str(value), re.I)
+        m = re.search(r'\bEB(\d{9})\b', str(value), re.I)
         if m: return m.group(1)
     return ''
 
@@ -50,7 +50,7 @@ def extract_tid_from_known(*texts, known_tids=()):
     known = set(str(x) for x in known_tids if x)
     for value in texts:
         if value is None: continue
-        for match in re.finditer(r'(?<!\\d)(\\d{5,20})(?!\\d)', str(value)):
+        for match in re.finditer(r'(?<!\d)(\d{5,20})(?!\d)', str(value)):
             if match.group(1) in known:
                 return match.group(1)
     return extract_tid(*texts)

@@ -321,7 +321,7 @@ class App:
 if __name__ == '__main__':
     # CI/runtime smoke test: open a real XLSB workbook inside the frozen EXE.
     # Exit code 0 means pyxlsb was bundled and the workbook parsed successfully.
-    if len(sys.argv) == 3 and sys.argv[1] == '--self-test-xlsb':
+    if len(sys.argv) == 3 and sys.argv[1] == '--self-test-workbook':
         test_path = sys.argv[2]
         result_path = test_path + '.selftest-ok'
         error_path = test_path + '.selftest-error.txt'
@@ -338,7 +338,7 @@ if __name__ == '__main__':
             if not nonempty:
                 raise RuntimeError('Workbook contains no readable cell values.')
             with open(result_path, 'w', encoding='utf-8') as marker:
-                marker.write('XLSB parsed successfully')
+                marker.write('Workbook parsed successfully')
             sys.exit(0)
         except Exception:
             with open(error_path, 'w', encoding='utf-8') as error_file:

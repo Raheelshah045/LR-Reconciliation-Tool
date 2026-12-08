@@ -32,15 +32,15 @@ def main():
         ])
         make_book(statement_path, [
             ["NARRATION", "CREDIT", "DEBIT", "COMMENTS"],
-            ["TID: 22222222222 debit settlement", None, 100.00, None],
-            ["TID: 11111111111 credit settlement", 100.00, None, None],
-            ["TID: 33333333333 unmatched credit", 25.00, None, None],
+            ["IBFT settlement processed - ref 22222222222 - batch posted successfully", None, 100.00, None],
+            ["Customer transfer accepted / reference 11111111111 / settlement complete", 100.00, None, None],
+            ["Other bank credit narration 33333333333 end of transaction", 25.00, None, None],
         ])
 
         groups, exceptions, balanced = process(
             send_path, receive_path, statement_path, output_path
         )
-        assert (groups, exceptions, balanced) == (1, 1, 1), (
+        assert (groups, exceptions, balanced) == (2, 1, 1), (
             f"Unexpected totals: groups={groups}, exceptions={exceptions}, balanced={balanced}"
         )
 
@@ -61,7 +61,13 @@ def main():
         assert receive_out["M2"].value == "11111111111", "Receive M lookup must return original Send AG_SEND_TXN_ID"
 
         summary = out["Reconciliation_Summary"]
-        assert summary["G2"].value == "BALANCED"
+        assert summary["J2"].value == "RECONCILED"
+        assert summary["A3"].value == "UNMATCHED TID: 33333333333"
+        assert summary["G3"].value == 25
+        outstanding = out["Outstanding_TIDs"]
+        assert outstanding.max_row == 2
+        assert outstanding["B2"].value == "33333333333"
+        assert outstanding["F2"].value == 25
         exception_sheet = out["Exceptions"]
         assert exception_sheet.max_row == 2
         assert exception_sheet["F2"].value == "LOOKUP NOT FOUND"
@@ -70,7 +76,9 @@ def main():
         print("PASS: debit maps to sender LR transaction ID")
         print("PASS: credit maps to receiver LR transaction ID")
         print("PASS: amount differences and balanced summary")
-        print("PASS: unmatched TID is captured in Exceptions")
+        print("PASS: TID is extracted from the middle of narration without a TID label")
+        print("PASS: unmatched TID and amount appear in Outstanding_TIDs")
+        print("PASS: zero-balance reconciled groups are excluded from Outstanding_TIDs")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@ from copy import copy
 from decimal import Decimal, InvalidOperation
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from openpyxl import load_workbook
+from openpyxl import load_workbook, Workbook
+import xlrd
+from zipfile import BadZipFile
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
@@ -71,10 +73,62 @@ def style_header(ws, row=1):
     ws.freeze_panes = f'A{row+1}'
     ws.auto_filter.ref = ws.dimensions
 
+
+def load_input_workbook(path, data_only=False):
+    """Load modern Excel files with openpyxl and legacy binary .xls with xlrd."""
+    with open(path, 'rb') as fh:
+        signature = fh.read(8)
+
+    # Legacy Excel 97-2003 binary workbook (OLE Compound File).
+    if signature == bytes.fromhex('D0CF11E0A1B11AE1'):
+        try:
+            legacy = xlrd.open_workbook(path, on_demand=True)
+        except Exception as exc:
+            raise ValueError(f"Invalid or unreadable .xls workbook: {os.path.basename(path)}. Details: {exc}") from exc
+
+        wb = Workbook()
+        wb.remove(wb.active)
+        for old_sheet in legacy.sheets():
+            ws = wb.create_sheet(old_sheet.name[:31])
+            for r in range(old_sheet.nrows):
+                for c in range(old_sheet.ncols):
+                    cell = old_sheet.cell(r, c)
+                    value = cell.value
+                    if cell.ctype == xlrd.XL_CELL_DATE:
+                        try:
+                            value = xlrd.xldate_as_datetime(value, legacy.datemode)
+                        except Exception:
+                            pass
+                    elif cell.ctype == xlrd.XL_CELL_ERROR:
+                        value = xlrd.error_text_from_code.get(value, 'Excel cell error')
+                    elif cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+                        value = None
+                    ws.cell(r + 1, c + 1, value)
+        legacy.release_resources()
+        if not wb.sheetnames:
+            raise ValueError(f"The .xls file contains no worksheets: {os.path.basename(path)}")
+        return wb
+
+    # XLSX/XLSM are ZIP-based Office Open XML workbooks.
+    if signature[:2] == b'PK':
+        try:
+            return load_workbook(path, data_only=data_only)
+        except (BadZipFile, OSError, ValueError, KeyError) as exc:
+            raise ValueError(
+                f"'{os.path.basename(path)}' has an Excel ZIP signature but is not a valid "
+                f"XLSX/XLSM workbook. Re-save it from Excel as .xlsx. Details: {exc}"
+            ) from exc
+
+    raise ValueError(
+        f"'{os.path.basename(path)}' is not a supported Excel workbook. "
+        "Supported formats: .xls (Excel 97-2003), .xlsx and .xlsm. "
+        "CSV, PDF, HTML, password-protected and renamed files are not supported."
+    )
+
 def process(send_path, recv_path, stmt_path, out_path):
-    swb = load_workbook(send_path, data_only=True)
-    rwb = load_workbook(recv_path, data_only=True)
-    stwb = load_workbook(stmt_path)
+    swb = load_input_workbook(send_path, data_only=True)
+    rwb = load_input_workbook(recv_path, data_only=True)
+    stwb = load_input_workbook(stmt_path)
     send = swb[swb.sheetnames[0]]; recv = rwb[rwb.sheetnames[0]]
     sh = header_map(send); rh = header_map(recv)
     s_key = required(sh, ['LR_SEND_TXN_ID'], 'Send report')
@@ -228,7 +282,7 @@ class App:
         tk.Button(root, text='PROCESS & SAVE OUTPUT', command=self.run, bg='#117ABF', fg='white', font=('Segoe UI', 11, 'bold'), padx=18, pady=9).pack(pady=8)
         tk.Label(root, text='Original raw statement is preserved; reports and summary are added as separate sheets.', fg='#666', font=('Segoe UI', 8)).pack(side='bottom', pady=12)
     def pick(self, key):
-        p = filedialog.askopenfilename(filetypes=[('Excel files','*.xlsx *.xlsm')])
+        p = filedialog.askopenfilename(filetypes=[('Excel workbooks','*.xls *.xlsx *.xlsm')])
         if p: self.paths[key].set(p)
     def run(self):
         vals = {k:v.get() for k,v in self.paths.items()}

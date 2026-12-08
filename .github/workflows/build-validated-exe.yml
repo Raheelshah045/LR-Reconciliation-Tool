@@ -1,0 +1,41 @@
+name: Build and validate LR Reconciliation EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up build Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal runtime and build dependencies
+        run: python -m pip install --upgrade pip pyinstaller openpyxl xlrd pyxlsb
+
+      - name: Test Python reconciliation logic
+        run: python tests/smoke_exe.py
+
+      - name: Build standalone Windows EXE
+        run: pyinstaller --clean --noconfirm --onefile --windowed --name LR_Reconciliation_Tool lr_reconciliation_tool.py
+
+      - name: Test the packaged EXE
+        run: python tests/smoke_exe.py --exe dist/LR_Reconciliation_Tool.exe
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LR-Reconciliation-Windows-EXE
+          path: dist/LR_Reconciliation_Tool.exe
+          if-no-files-found: error
+          retention-days: 14

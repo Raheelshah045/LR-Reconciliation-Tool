@@ -329,7 +329,8 @@ def process(send_path, recv_path, stmt_path, out_path):
         total_data_rows += 1
 
         side = 'DEBIT' if debit != 0 else ('CREDIT' if credit != 0 else '')
-        tid, tid_issue = locate_known_tid((narration, comments), known_tids)
+        side_known_tids = recv_by_ag.keys() if side == 'DEBIT' else (send_by_ag.keys() if side == 'CREDIT' else known_tids)
+        tid, tid_issue = locate_known_tid((narration, comments), side_known_tids)
         matched_key = None
         report_amount = None
         sender_id = None

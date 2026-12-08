@@ -1,10 +1,13 @@
 import argparse
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def make_workbooks(folder, credit_amount=250.50, receive_rows=None, statement_rows=None):

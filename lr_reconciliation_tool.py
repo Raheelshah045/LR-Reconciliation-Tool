@@ -217,8 +217,9 @@ def process(send_path, recv_path, stmt_path, out_path):
     recv_by_send = {}
     for rr in range(2, recv.max_row + 1):
         key = norm(recv.cell(rr, r_key).value)
-        if key:
-            recv_by_send.setdefault(key, recv.cell(rr, r_ag).value)
+        value = norm(recv.cell(rr, r_ag).value)
+        if key and value:
+            recv_by_send.setdefault(key, set()).add(value)
 
     send_by_key = {}
     for rr in range(2, send.max_row + 1):
@@ -232,8 +233,9 @@ def process(send_path, recv_path, stmt_path, out_path):
     send_ag_by_key = {}
     for rr in range(2, send.max_row + 1):
         key = norm(send.cell(rr, s_key).value)
-        if key:
-            send_ag_by_key.setdefault(key, send.cell(rr, s_ag).value)
+        value = norm(send.cell(rr, s_ag).value)
+        if key and value:
+            send_ag_by_key.setdefault(key, set()).add(value)
 
     send_by_ag = {}
     for key, records in send_by_key.items():
@@ -261,15 +263,18 @@ def process(send_path, recv_path, stmt_path, out_path):
     out_send.cell(1, s_ag).value = 'AG_SEND_TXN_ID'
     for rr in range(2, out_send.max_row + 1):
         key = norm(out_send.cell(rr, s_key).value)
-        value = recv_by_send.get(key) if key else None
-        if value not in (None, ''):
-            out_send.cell(rr, s_ag).value = value
+        values = recv_by_send.get(key, set()) if key else set()
+        if len(values) == 1:
+            out_send.cell(rr, s_ag).value = next(iter(values))
+        elif len(values) > 1:
+            out_send.cell(rr, s_ag).value = None
 
     recv_out_col = 13
     out_recv.cell(1, recv_out_col).value = 'AG_SEND_TXN_ID'
     for rr in range(2, out_recv.max_row + 1):
         key = norm(out_recv.cell(rr, r_key).value)
-        out_recv.cell(rr, recv_out_col).value = send_ag_by_key.get(key) if key else None
+        values = send_ag_by_key.get(key, set()) if key else set()
+        out_recv.cell(rr, recv_out_col).value = next(iter(values)) if len(values) == 1 else None
 
     style_header(out_send)
     style_header(out_recv)

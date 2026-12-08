@@ -354,6 +354,19 @@ class App:
             messagebox.showerror('Processing error', f'{e}\n\n{traceback.format_exc()}')
 
 if __name__ == '__main__':
+    # CI validation: execute the complete reconciliation pipeline inside the frozen EXE.
+    if len(sys.argv) == 6 and sys.argv[1] == '--self-test-reconciliation':
+        output_path = sys.argv[5]
+        try:
+            process(sys.argv[2], sys.argv[3], sys.argv[4], output_path)
+            with open(output_path + '.selftest-ok', 'w', encoding='utf-8') as marker_file:
+                marker_file.write('Frozen EXE reconciliation completed')
+            sys.exit(0)
+        except Exception:
+            with open(output_path + '.selftest-error.txt', 'w', encoding='utf-8') as error_file:
+                error_file.write(traceback.format_exc())
+            sys.exit(1)
+
     # CI/runtime smoke test: open a real XLSB workbook inside the frozen EXE.
     # Exit code 0 means pyxlsb was bundled and the workbook parsed successfully.
     if len(sys.argv) == 3 and sys.argv[1] == '--self-test-workbook':

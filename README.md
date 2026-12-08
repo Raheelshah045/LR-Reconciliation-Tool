@@ -14,7 +14,7 @@ Select these three files:
 
 Supported formats: .xls, .xlsb, .xlsx, .xlsm.
 
-The first worksheet of each LR report is used. The statement header is detected in the first 20 rows and must contain NARRATION, DEBIT and CREDIT. COMMENTS is optional.
+The first worksheet of each LR report is used. LR report headers are detected within the first 30 rows, so title/blank rows above the table are allowed. Header matching ignores spaces, underscores and punctuation. The amount column accepts LR_AMOUNT, LR AMOUNT, LR AMT and the documented LR transaction-amount variants. The statement header is detected in the first 20 rows and must contain NARRATION, DEBIT and CREDIT. COMMENTS is optional.
 
 ## Core matching logic
 

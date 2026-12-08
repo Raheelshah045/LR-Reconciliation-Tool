@@ -1,218 +1,155 @@
 # LR Reconciliation Tool
 
-A Windows-friendly, local Excel reconciliation utility for matching **LR Send**, **LR Receive**, and **raw settlement statement** data using transaction IDs (TIDs) and exact amount comparisons.
+A lightweight Windows desktop utility for reconciling LR Send, LR Receive and settlement-statement Excel data. Processing is performed locally; transaction data is not uploaded to a server.
 
-The tool preserves the original settlement statement as the main worksheet, adds working reconciliation columns, and creates summary and exception worksheets in one output workbook. Files are processed locally; the tool does not upload transaction data to a server.
+The project is packaged as a **standalone Windows EXE**. Python is required only on the build computer/CI runner, not on the target computer.
 
-## 1. Required input files
+## Input workbooks
 
-Select these three Excel workbooks:
+Select these three files:
 
-1. **LR Send Report**
-2. **LR Receive Report**
-3. **Raw Settlement Statement**
+1. LR Send Report
+2. LR Receive Report
+3. Raw Settlement Statement
 
-Supported input formats: `.xls`, `.xlsb`, `.xlsx`, and `.xlsm`.
+Supported formats: .xls, .xlsb, .xlsx, .xlsm.
 
-The first worksheet is used from each LR report. In the settlement statement, the tool searches the first 20 rows for a header row containing `NARRATION` and either `DEBIT` or `CREDIT`; both amount columns are then required. `COMMENTS` is optional.
+The first worksheet of each LR report is used. The statement header is detected in the first 20 rows and must contain NARRATION, DEBIT and CREDIT. COMMENTS is optional.
 
-## 2. LR report lookup logic
+## Core matching logic
 
-The reports are linked through the common `LR_SEND_TXN_ID`.
+The common link between the two LR reports is LR_SEND_TXN_ID.
 
-### A. Populate Send Report transaction reference
+### 1. Prepare the report-side reference indexes
 
-For each Send Report row, find the first Receive Report row with the same `LR_SEND_TXN_ID`, then take its `AG_RECV_TXN_ID`.
+For each LR Send row, use its LR_SEND_TXN_ID to look up the matching Receive row's AG_RECV_TXN_ID.
 
-**Excel/VLOOKUP equivalent:**
+For each LR Receive row, use its LR_SEND_TXN_ID to look up the matching Send row's AG_SEND_TXN_ID. The result is written to column M of the output Receive Report.
 
-```excel
-=IFERROR(VLOOKUP([@[LR_SEND_TXN_ID]], Receive_Report[[LR_SEND_TXN_ID]:[AG_RECV_TXN_ID]], 2, FALSE), [@[AG_SEND_TXN_ID]])
-```
+The output Send Report's AG_SEND_TXN_ID is populated from the matching Receive Report AG_RECV_TXN_ID when that lookup exists; otherwise its existing value is retained.
 
-In the generated `Send_Report` worksheet, the `AG_SEND_TXN_ID` column is populated from the matching Receive Report `AG_RECV_TXN_ID`; if no lookup value is found, the existing Send Report value is retained.
+### 2. Identify TID / transaction reference in narration
 
-### B. Populate Receive Report column M
+The tool builds its reference lists from:
+- Send Report: AG_SEND_TXN_ID
+- Receive Report: AG_RECV_TXN_ID
 
-For each Receive Report row, find the first Send Report row with the same `LR_SEND_TXN_ID`, then write that row's `AG_SEND_TXN_ID` into **column M**.
+It searches both NARRATION and COMMENTS. A reference can be anywhere in the text; it does not need a TID or TXN label. Spaces and punctuation between characters are tolerated, and comparison is case-insensitive for alphanumeric references.
 
-**Excel/VLOOKUP equivalent:**
+The search is side-aware:
+- Debit row → search only Receive Report AG_RECV_TXN_ID values.
+- Credit row → search only Send Report AG_SEND_TXN_ID values.
 
-```excel
-=IFERROR(VLOOKUP([@[LR_SEND_TXN_ID]], Send_Report[[LR_SEND_TXN_ID]:[AG_SEND_TXN_ID]], 2, FALSE), "")
-```
+This prevents unrelated numeric values such as amounts, dates, account numbers or other references from being selected as TIDs. The tool does not pick an arbitrary 9–16 digit number as a TID. If no known reference is found, an explicitly labelled TID, TXN, TRANSACTION, REF or REFERENCE value may be retained as an unmatched reference.
 
-The output header in Receive Report column M is set to `AG_SEND_TXN_ID`.
+If more than one known report reference is found in the same statement row, the row is marked AMBIGUOUS TID; the tool does not guess which one is correct.
 
-> Lookup behaviour: matching is exact after trimming surrounding spaces and removing apostrophes from the key. If duplicate keys exist, the first occurrence is used.
+### 3. Debit-side matching
 
-## 3. TID extraction from settlement narration/comments
+A Debit-side reference is looked up in Receive Report AG_RECV_TXN_ID.
 
-For every non-empty settlement row, the tool tries to identify the transaction reference using both `NARRATION` and (if available) `COMMENTS`.
+    Statement TID = Receive_Report[AG_RECV_TXN_ID]
+    Matched LR ID = Receive_Report[LR_SEND_TXN_ID]
+    Report amount = Receive_Report[LR_AMOUNT]
+    Sender ID = Matched LR ID
 
-Extraction priority:
+### 4. Credit-side matching
 
-1. Search the text for a numeric ID already present in the LR reports' AG transaction-ID indexes. This allows a TID to be found even when it appears in the middle of a longer narration and is not preceded by the word “TID”.
-2. If no known ID is found, search for an explicitly labelled TID, such as `TID: 123456789` (at least 5 digits).
-3. As a final fallback, retain the first standalone 9–16 digit numeric reference found in the text. This can be reported as unmatched.
+A Credit-side reference is looked up in Send Report AG_SEND_TXN_ID.
 
-The known TID set is the union of the Send Report `AG_SEND_TXN_ID` values and Receive Report `AG_RECV_TXN_ID` values.
+    Statement TID = Send_Report[AG_SEND_TXN_ID]
+    Matched LR ID = Send_Report[LR_SEND_TXN_ID]
+    Report amount = Send_Report[LR_AMOUNT]
+    Receiver ID = Matched LR ID
 
-## 4. Debit-side and credit-side matching
+If one AG reference points to multiple different LR-ID/amount combinations, the row is marked AMBIGUOUS REPORT ID. Duplicate records that resolve to the same LR ID and same amount do not create a false conflict.
 
-The statement row's side is determined as follows:
+### 5. Exact amount validation
 
-- If **DEBIT is non-zero**, the row is treated as a Debit row.
-- Otherwise, if **CREDIT is non-zero**, it is treated as a Credit row.
-- If both are zero/blank, its status is `NO AMOUNT SIDE`.
+For each matched statement row:
 
-### A. Debit row → Receive Report
+    AMOUNT DIFFERENCE = STATEMENT SIDE AMOUNT - LR_REPORT_AMOUNT
 
-A Debit-side TID is treated as the Receive Report `AG_RECV_TXN_ID`.
+The row is amount-matched only when the transaction reference matches and AMOUNT DIFFERENCE equals zero.
 
-1. Find the TID in the Receive Report AG-ID index.
-2. Retrieve the corresponding `LR_SEND_TXN_ID` and Receive Report `LR_AMOUNT`.
-3. Compare the statement Debit amount with that report amount.
+No tolerance is applied. Amounts are compared using Python Decimal, not binary floating-point arithmetic. Commas in formatted amounts are removed before conversion.
 
-```text
-Debit match key   = Receive_Report[AG_RECV_TXN_ID] = Statement[TID]
-Matched LR ID     = Receive_Report[LR_SEND_TXN_ID]
-Report amount     = Receive_Report[LR_AMOUNT]
-Amount difference = Statement[DEBIT] - Report amount
-```
+Row statuses include:
+- MATCHED — known reference and exact amount match.
+- AMOUNT MISMATCH — known reference but amount difference is non-zero.
+- LOOKUP NOT FOUND — reference exists but no side-specific report lookup exists.
+- TID NOT FOUND — no known or explicitly labelled reference could be extracted.
+- AMBIGUOUS TID — multiple known references appear in the same row.
+- AMBIGUOUS REPORT ID — one reference maps to multiple different report records.
+- NO AMOUNT SIDE — both Debit and Credit are blank/zero.
 
-### B. Credit row → Send Report
+## Statement arrangement
 
-A Credit-side TID is treated as the Send Report `AG_SEND_TXN_ID`.
+The statement data is arranged without blank separator rows:
+1. All Debit rows first.
+2. All Credit rows second.
+3. Rows with no non-zero amount side last.
 
-1. Find the TID in the Send Report AG-ID index.
-2. Retrieve the corresponding `LR_SEND_TXN_ID` and Send Report `LR_AMOUNT`.
-3. Compare the statement Credit amount with that report amount.
+The original order is retained within each group. SENDER ID is inserted immediately after the Debit column, and RECEIVER ID immediately after the Credit column. Additional working columns show the extracted TID, matched LR ID, report amount, amount difference and row status.
 
-```text
-Credit match key  = Send_Report[AG_SEND_TXN_ID] = Statement[TID]
-Matched LR ID     = Send_Report[LR_SEND_TXN_ID]
-Report amount     = Send_Report[LR_AMOUNT]
-Amount difference = Statement[CREDIT] - Report amount
-```
+## Group-level reconciliation
 
-### Exact amount formula
+Statement rows with a valid report match are grouped by LR_SEND_TXN_ID. Unmatched rows remain separate so they cannot accidentally offset a valid transaction group.
 
-Let:
+For each group, define:
+- D = total statement Debit.
+- C = total statement Credit.
+- V = sum of absolute non-zero amount differences for rows with a report amount.
+- U = total Debit plus total Credit for the group when it contains an unmatched row; otherwise zero.
 
-- (S) = statement amount on the applicable side (Debit or Credit)
-- (R) = matched LR report amount
+Formulas:
 
-```text
-AMOUNT DIFFERENCE = S - R
-```
+    NET DIFFERENCE = C - D
 
-The row is **MATCHED** only when the TID lookup succeeds and the amount difference is exactly zero:
+    AMOUNT VARIANCE = SUM(ABS(AMOUNT DIFFERENCE))
+                      for matched rows where AMOUNT DIFFERENCE != 0
 
-```text
-MATCHED          if TID is found AND (S - R) = 0
-AMOUNT MISMATCH  if TID is found AND (S - R) != 0
-LOOKUP NOT FOUND if a TID exists but no corresponding report AG-ID is found
-TID NOT FOUND    if no TID/reference can be extracted
-NO AMOUNT SIDE   if both Debit and Credit are zero/blank
-```
+    OUTSTANDING AMOUNT = MAX(ABS(NET DIFFERENCE),
+                             AMOUNT VARIANCE,
+                             UNMATCHED EXPOSURE)
 
-Amounts are converted to decimal values before comparison (commas are removed). Blank or invalid numeric values are treated as zero. No tolerance/rounding threshold is applied: the comparison is exact.
+    UNMATCHED EXPOSURE = D + C, if the group contains an unmatched row
+                         0,     otherwise
 
-## 5. Group-level reconciliation formulas
+A group is moved to Reconciled only if every condition below is true:
 
-Statement rows are grouped using:
+    At least one Debit row exists
+    AND at least one Credit row exists
+    AND NET DIFFERENCE = 0
+    AND AMOUNT VARIANCE = 0
+    AND there are no unmatched rows
 
-- The matched `LR_SEND_TXN_ID`, when a report match exists;
-- Otherwise, `UNMATCHED TID: <TID>`, when a TID was extracted;
-- Otherwise, `NO TID - ROW <statement row number>`.
+Every other group is placed in Summary. A zero net balance by itself is not enough to mark a transaction reconciled.
 
-For each group, the tool calculates:
+## Output workbook
 
-Let:
+The normal output contains five worksheets:
 
-- (D) = sum of all statement Debit amounts in the group
-- (C) = sum of all statement Credit amounts in the group
-- (V) = sum of the absolute amount differences for matched rows that have a non-zero difference
-- (U) = sum of Debit and Credit statement amounts in the group if the group contains one or more unmatched rows; otherwise zero
-
-**Net difference:**
-
-```text
-NET DIFFERENCE = C - D
-```
-
-**Amount variance:**
-
-```text
-AMOUNT VARIANCE = Σ ABS(AMOUNT DIFFERENCE)
-                  for rows with a matched report amount and non-zero difference
-```
-
-**Outstanding amount:**
-
-```text
-OUTSTANDING AMOUNT = MAX(ABS(NET DIFFERENCE),
-                         AMOUNT VARIANCE,
-                         UNMATCHED EXPOSURE)
-```
-
-where:
-
-```text
-UNMATCHED EXPOSURE = D + C, if the group has any unmatched row
-                    0,     otherwise
-```
-
-### Group status
-
-A group is **RECONCILED** only when all of these conditions are true:
-
-```text
-At least one Debit row exists
-AND at least one Credit row exists
-AND NET DIFFERENCE = 0
-AND AMOUNT VARIANCE = 0
-AND UNMATCHED ROWS = 0
-```
-
-If the group does not meet all reconciliation conditions:
-
-- **AMOUNT MISMATCH** — at least one matched row has a non-zero amount difference.
-- **OUTSTANDING** — otherwise (for example, missing TID, failed lookup, missing Debit/Credit counterpart, or unmatched statement item).
-
-This means a group cannot be marked reconciled merely because its total Debit and Credit happen to net to zero; both sides must be present, all matched row amounts must agree, and there must be no unmatched rows.
-
-## 6. Output workbook
-
-The tool saves one `.xlsx` output workbook containing:
-
-| Worksheet | Purpose |
+| Worksheet | Contents |
 |---|---|
-| Original statement worksheet | Original statement data plus TID, sender/receiver IDs, matched LR ID, report amount, amount difference, and row match status |
-| `Send_Report` | Copy of the Send Report with the Receive-side AG reference lookup applied |
-| `Receive_Report` | Copy of the Receive Report with Send Report `AG_SEND_TXN_ID` populated in column M |
-| `Reconciliation_Summary` | Group-level Debit, Credit, net difference, amount variance, outstanding amount, row counts, and status |
-| `Outstanding_TIDs` | Filter-ready list of groups that are not reconciled |
-| `Exceptions` | Statement rows whose row status is not `MATCHED`, with the extracted TID, side, amount, matched LR ID (if any), exception reason, and narration |
+| Original settlement statement | Statement rows arranged Debit-first/Credit-second, with Sender ID, Receiver ID and reconciliation working columns |
+| Send_Report | Copy of the LR Send Report with the Receive-side lookup applied |
+| Receive_Report | Copy of the LR Receive Report with Send AG_SEND_TXN_ID populated in column M |
+| Summary | Only non-reconciled groups, including non-zero differences, missing matches and outstanding items |
+| Reconciled | Only groups that satisfy all reconciliation conditions and have zero outstanding amount |
 
-The source statement is copied into the output workbook and its original columns are not overwritten; the tool appends or updates the additional working fields.
+### Conditional Exceptions worksheet
 
-## 7. How to run
+An Exceptions worksheet is not created for normal isolated cases. If ambiguous rows reach the materiality threshold (at least 5 rows and at least 2% of statement data rows, whichever is higher), an additional Exceptions worksheet is created to show those ambiguous rows for investigation.
 
-1. Open **LR Reconciliation Tool**.
-2. Browse and select the LR Send Report.
-3. Browse and select the LR Receive Report.
-4. Browse and select the raw settlement statement.
-5. Select **PROCESS & SAVE OUTPUT**.
-6. Choose the output location and save the generated workbook.
-7. Review `Reconciliation_Summary`, then investigate `Outstanding_TIDs` and `Exceptions`.
+Ambiguous/unmatched rows are also reflected in the statement's MATCH STATUS and in Summary; they are never silently marked reconciled.
 
-## 8. Important interpretation notes
+## Build the standalone EXE
 
-- A TID match identifies the report transaction; the amount comparison is a separate mandatory check.
-- Debit rows are matched against Receive Report AG IDs; Credit rows are matched against Send Report AG IDs.
-- The tool does not automatically pair one Debit row with one Credit row. It validates each statement row against its relevant LR report, then aggregates statement rows by `LR_SEND_TXN_ID`.
-- Duplicate LR keys/AG IDs use the first indexed occurrence.
-- If a statement narration contains several numeric references and none is a known report TID, the fallback may select the first 9–16 digit reference. Such rows should be reviewed in `Exceptions`.
-- The generated output is an operational reconciliation aid; investigate all outstanding and exception items before taking any financial or accounting action.
+The GitHub Actions Windows build packages the application with PyInstaller. The target computer does not need Python or pip installed.
+
+The application keeps runtime dependencies focused on Excel handling and the standard Python GUI/runtime libraries. The EXE is built on the Windows runner because a Windows executable must be packaged on Windows.
+
+## Important accuracy note
+
+The tool deliberately avoids guessing when a row contains multiple possible references or when a report reference maps to conflicting records. A reconciliation result is only as reliable as the source identifiers and amounts supplied in the three workbooks. Before using results for posting or accounting decisions, review all rows/groups in Summary and any conditionally generated Exceptions worksheet.

@@ -341,7 +341,7 @@ def process(send_path, recv_path, stmt_path, out_path):
             unique = {(key, str(amount)) for key, amount in candidates}
             if len(unique) == 1:
                 matched_key, amount_text = next(iter(unique))
-                report_amount = Decimal(amount_text)
+                report_amount = num(amount_text)
                 sender_id = matched_key
                 status = 'MATCHED' if debit == report_amount else 'AMOUNT MISMATCH'
             elif len(unique) > 1:

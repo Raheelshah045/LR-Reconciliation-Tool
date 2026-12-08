@@ -52,6 +52,10 @@ jobs:
             Write-Host "PASS: final EXE read $file"
           }
 
+      - name: Run synthetic end-to-end reconciliation regression test
+        run: python tests/test_reconciliation_smoke.py
+        shell: cmd
+
       - name: Verify XLSB module is bundled
         run: pyi-archive_viewer -l dist\\LR_Reconciliation_Tool.exe > archive-list.txt && findstr /i pyxlsb archive-list.txt
         shell: cmd

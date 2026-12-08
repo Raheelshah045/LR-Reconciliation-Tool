@@ -26,7 +26,7 @@ For each LR Send row, use its LR_SEND_TXN_ID to look up the matching Receive row
 
 For each LR Receive row, use its LR_SEND_TXN_ID to look up the matching Send row's AG_SEND_TXN_ID. The result is written to column M of the output Receive Report.
 
-The output Send Report's AG_SEND_TXN_ID is populated from the matching Receive Report AG_RECV_TXN_ID when that lookup exists; otherwise its existing value is retained.
+The output Send Report's AG_SEND_TXN_ID is populated from the matching Receive Report AG_RECV_TXN_ID only when the LR key resolves to one unique value. Conflicting values are left blank rather than selecting the first record. The Receive Report column-M lookup follows the same unique-value rule.
 
 ### 2. Identify TID / transaction reference in narration
 

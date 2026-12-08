@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from openpyxl import load_workbook, Workbook
 import xlrd
+from pyxlsb import open_workbook as open_xlsb
 from zipfile import BadZipFile
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -109,6 +110,24 @@ def load_input_workbook(path, data_only=False):
             raise ValueError(f"The .xls file contains no worksheets: {os.path.basename(path)}")
         return wb
 
+    # XLSB is Excel's binary workbook format (BIFF12 inside a ZIP container).
+    if path.lower().endswith('.xlsb'):
+        try:
+            wb = Workbook()
+            wb.remove(wb.active)
+            with open_xlsb(path) as binary_wb:
+                for sheet_name in binary_wb.sheets:
+                    ws = wb.create_sheet(sheet_name[:31])
+                    with binary_wb.get_sheet(sheet_name) as binary_sheet:
+                        for row_idx, row in enumerate(binary_sheet.rows(), start=1):
+                            for col_idx, cell in enumerate(row, start=1):
+                                ws.cell(row_idx, col_idx, cell.v)
+            if not wb.sheetnames:
+                raise ValueError(f"The .xlsb file contains no worksheets: {os.path.basename(path)}")
+            return wb
+        except Exception as exc:
+            raise ValueError(f"Invalid or unreadable .xlsb workbook: {os.path.basename(path)}. Details: {exc}") from exc
+
     # XLSX/XLSM are ZIP-based Office Open XML workbooks.
     if signature[:2] == b'PK':
         try:
@@ -121,7 +140,7 @@ def load_input_workbook(path, data_only=False):
 
     raise ValueError(
         f"'{os.path.basename(path)}' is not a supported Excel workbook. "
-        "Supported formats: .xls (Excel 97-2003), .xlsx and .xlsm. "
+        "Supported formats: .xls (Excel 97-2003), .xlsb (Excel Binary Workbook), .xlsx and .xlsm. "
         "CSV, PDF, HTML, password-protected and renamed files are not supported."
     )
 
@@ -282,7 +301,7 @@ class App:
         tk.Button(root, text='PROCESS & SAVE OUTPUT', command=self.run, bg='#117ABF', fg='white', font=('Segoe UI', 11, 'bold'), padx=18, pady=9).pack(pady=8)
         tk.Label(root, text='Original raw statement is preserved; reports and summary are added as separate sheets.', fg='#666', font=('Segoe UI', 8)).pack(side='bottom', pady=12)
     def pick(self, key):
-        p = filedialog.askopenfilename(filetypes=[('Excel workbooks','*.xls *.xlsx *.xlsm')])
+        p = filedialog.askopenfilename(filetypes=[('Excel workbooks','*.xls *.xlsb *.xlsx *.xlsm')])
         if p: self.paths[key].set(p)
     def run(self):
         vals = {k:v.get() for k,v in self.paths.items()}

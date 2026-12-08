@@ -108,6 +108,27 @@ def main():
         assert_balanced_output(wb)
         wb.close()
 
+        # Test 1B: report headers may have title rows and common spacing/label variants.
+        case = root / "header_variants"
+        case.mkdir()
+        paths = make_workbooks(case)
+        for report_path in (paths[0], paths[1]):
+            report_wb = load_workbook(report_path)
+            report_ws = report_wb.active
+            report_ws.insert_rows(1, 2)
+            for cell in report_ws[3]:
+                if str(cell.value).strip().upper() == "LR_AMOUNT":
+                    cell.value = "LR Amount (PKR)"
+                elif str(cell.value).strip().upper() == "LR_SEND_TXN_ID":
+                    cell.value = "LR Send Txn ID"
+                elif str(cell.value).strip().upper() in ("AG_SEND_TXN_ID", "AG_RECV_TXN_ID"):
+                    cell.value = str(cell.value).replace("_", " ")
+            report_wb.save(report_path)
+            report_wb.close()
+        wb = run_tool(executable, paths)
+        assert_balanced_output(wb)
+        wb.close()
+
         # Test 2: non-zero amount difference must be in Summary, never Reconciled.
         case = root / "mismatch"
         case.mkdir()

@@ -322,16 +322,26 @@ if __name__ == '__main__':
     # CI/runtime smoke test: open a real XLSB workbook inside the frozen EXE.
     # Exit code 0 means pyxlsb was bundled and the workbook parsed successfully.
     if len(sys.argv) == 3 and sys.argv[1] == '--self-test-xlsb':
-        test_wb = load_input_workbook(sys.argv[2], data_only=True)
-        if not test_wb.sheetnames:
-            raise RuntimeError('XLSB self-test failed: workbook has no worksheets.')
-        nonempty = any(
-            cell.value is not None
-            for sheet in test_wb.worksheets
-            for row in sheet.iter_rows()
-            for cell in row
-        )
-        if not nonempty:
-            raise RuntimeError('XLSB self-test failed: workbook contains no readable cell values.')
-        sys.exit(0)
+        test_path = sys.argv[2]
+        result_path = test_path + '.selftest-ok'
+        error_path = test_path + '.selftest-error.txt'
+        try:
+            test_wb = load_input_workbook(test_path, data_only=True)
+            if not test_wb.sheetnames:
+                raise RuntimeError('Workbook has no worksheets.')
+            nonempty = any(
+                cell.value is not None
+                for sheet in test_wb.worksheets
+                for row in sheet.iter_rows()
+                for cell in row
+            )
+            if not nonempty:
+                raise RuntimeError('Workbook contains no readable cell values.')
+            with open(result_path, 'w', encoding='utf-8') as marker:
+                marker.write('XLSB parsed successfully')
+            sys.exit(0)
+        except Exception:
+            with open(error_path, 'w', encoding='utf-8') as error_file:
+                error_file.write(traceback.format_exc())
+            sys.exit(1)
     root = tk.Tk(); App(root); root.mainloop()

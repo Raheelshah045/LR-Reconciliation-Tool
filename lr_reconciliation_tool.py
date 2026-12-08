@@ -37,14 +37,24 @@ def extract_tid(*texts):
     # Explicit TID token first; legacy EB references are a fallback.
     for value in texts:
         if not value: continue
-        s = str(value)
-        m = re.search(r'\bTID\s*[:#-]?\s*(\d{5,})', s, re.I)
+        m = re.search(r'\\bTID\\s*[:#-]?\\s*(\\d{5,})', str(value), re.I)
         if m: return m.group(1)
     for value in texts:
         if not value: continue
-        m = re.search(r'\bEB(\d{9})\b', str(value), re.I)
+        m = re.search(r'\\bEB(\\d{9})\\b', str(value), re.I)
         if m: return m.group(1)
     return ''
+
+def extract_tid_from_known(*texts, known_tids=()):
+    """Find a report-known TID anywhere in narration/comments, not only after a TID label."""
+    known = set(str(x) for x in known_tids if x)
+    for value in texts:
+        if value is None: continue
+        for match in re.finditer(r'(?<!\\d)(\\d{5,20})(?!\\d)', str(value)):
+            if match.group(1) in known:
+                return match.group(1)
+    return extract_tid(*texts)
+
 
 def copy_sheet(src, dest, title):
     out = dest.create_sheet(title)
@@ -185,6 +195,7 @@ def process(send_path, recv_path, stmt_path, out_path):
         ag = norm(recv.cell(row, r_ag).value)
         key = norm(recv.cell(row, r_key).value)
         if ag and key and ag not in recv_by_ag: recv_by_ag[ag] = (key, recv.cell(row, r_amt).value)
+    known_tids = set(send_by_ag) | set(recv_by_ag)
 
     # Preserve source files as tabs in the output statement workbook.
     for title in ['Send_Report', 'Receive_Report']:
@@ -222,13 +233,13 @@ def process(send_path, recv_path, stmt_path, out_path):
         col = existing.get(name, start_col + i)
         cols[name] = col
         ws.cell(header_row, col).value = name
-    summary = defaultdict(lambda: {'debit': Decimal('0'), 'credit': Decimal('0'), 'debit_rows': 0, 'credit_rows': 0, 'debit_report': Decimal('0'), 'credit_report': Decimal('0')})
+    summary = defaultdict(lambda: {'debit': Decimal('0'), 'credit': Decimal('0'), 'debit_rows': 0, 'credit_rows': 0, 'tids': set(), 'amount_variance': Decimal('0'), 'unmatched_rows': 0, 'mismatch_rows': 0})
     exceptions = []
     for row in range(start_row, ws.max_row + 1):
         narr = ws.cell(row, narration_col).value
         comm = ws.cell(row, comments_col).value if comments_col else None
         if narr is None and comm is None and ws.cell(row, credit_col).value is None and ws.cell(row, debit_col).value is None: continue
-        tid = extract_tid(narr, comm)
+        tid = extract_tid_from_known(narr, comm, known_tids=known_tids)
         cr = num(ws.cell(row, credit_col).value); dr = num(ws.cell(row, debit_col).value)
         side = 'DEBIT' if dr != 0 else ('CREDIT' if cr != 0 else '')
         sender_id = receiver_id = matched_key = report_amt = None
@@ -252,25 +263,48 @@ def process(send_path, recv_path, stmt_path, out_path):
                 'MATCHED LR SEND TXN ID': matched_key, 'REPORT AMOUNT': float(num(report_amt)) if report_amt is not None else None,
                 'AMOUNT DIFFERENCE': float(diff) if diff is not None else None, 'MATCH STATUS': status}
         for name, value in vals.items(): ws.cell(row, cols[name]).value = value
-        if matched_key:
-            x = summary[matched_key]
-            if side == 'DEBIT': x['debit'] += dr; x['debit_rows'] += 1; x['debit_report'] += num(report_amt)
-            elif side == 'CREDIT': x['credit'] += cr; x['credit_rows'] += 1; x['credit_report'] += num(report_amt)
+        # Matched rows group by LR transaction ID. Unmatched rows stay visible under their TID.
+        group_key = matched_key if matched_key else (f'UNMATCHED TID: {tid}' if tid else f'NO TID - ROW {row}')
+        x = summary[group_key]
+        if tid: x['tids'].add(tid)
+        if side == 'DEBIT':
+            x['debit'] += dr; x['debit_rows'] += 1
+        elif side == 'CREDIT':
+            x['credit'] += cr; x['credit_rows'] += 1
+        if report_amt is not None and diff is not None and diff != 0:
+            x['amount_variance'] += abs(diff)
+            x['mismatch_rows'] += 1
+        if not matched_key:
+            x['unmatched_rows'] += 1
         if status != 'MATCHED': exceptions.append([row, tid, side, float(dr if side=='DEBIT' else cr), matched_key, status, narr])
 
     # Create/update summary and exception tabs.
     for name in ['Reconciliation_Summary', 'Exceptions']:
         if name in stwb.sheetnames: del stwb[name]
     sm = stwb.create_sheet('Reconciliation_Summary')
-    headers = ['LR_SEND_TXN_ID', 'TOTAL DEBIT', 'TOTAL CREDIT', 'NET DIFFERENCE (CREDIT - DEBIT)', 'DEBIT ROWS', 'CREDIT ROWS', 'STATUS']
+    headers = ['RECONCILIATION KEY', 'TID(S)', 'TOTAL DEBIT', 'TOTAL CREDIT', 'NET DIFFERENCE (CREDIT - DEBIT)', 'AMOUNT VARIANCE', 'OUTSTANDING AMOUNT', 'DEBIT ROWS', 'CREDIT ROWS', 'STATUS']
     sm.append(headers)
+    outstanding_rows = []
+    balanced_count = 0
     for key, x in sorted(summary.items()):
         net = x['credit'] - x['debit']
-        state = 'BALANCED' if net == 0 and x['debit_rows'] and x['credit_rows'] else ('UNBALANCED' if x['debit_rows'] or x['credit_rows'] else 'NO ENTRIES')
-        sm.append([key, float(x['debit']), float(x['credit']), float(net), x['debit_rows'], x['credit_rows'], state])
+        outstanding = max(abs(net), x['amount_variance'])
+        is_balanced = bool(x['debit_rows'] and x['credit_rows'] and net == 0 and x['amount_variance'] == 0 and x['unmatched_rows'] == 0)
+        state = 'RECONCILED' if is_balanced else ('AMOUNT MISMATCH' if x['mismatch_rows'] else 'OUTSTANDING')
+        if is_balanced: balanced_count += 1
+        tids = ', '.join(sorted(x['tids']))
+        sm.append([key, tids, float(x['debit']), float(x['credit']), float(net), float(x['amount_variance']), float(outstanding), x['debit_rows'], x['credit_rows'], state])
+        if not is_balanced:
+            outstanding_rows.append([key, tids, float(x['debit']), float(x['credit']), float(net), float(outstanding), state])
     style_header(sm)
-    for col, width in enumerate([22,16,16,30,14,14,18],1): sm.column_dimensions[get_column_letter(col)].width = width
+    for col, width in enumerate([28,28,16,16,30,20,22,14,14,20],1): sm.column_dimensions[get_column_letter(col)].width = width
     sm.auto_filter.ref = sm.dimensions
+    # Filter-ready pivot-style list of non-zero / unreconciled transaction IDs.
+    ot = stwb.create_sheet('Outstanding_TIDs')
+    ot.append(['RECONCILIATION KEY', 'TID(S)', 'TOTAL DEBIT', 'TOTAL CREDIT', 'NET DIFFERENCE', 'OUTSTANDING AMOUNT', 'STATUS'])
+    for item in outstanding_rows: ot.append(item)
+    style_header(ot)
+    for col, width in enumerate([28,28,16,16,20,22,20],1): ot.column_dimensions[get_column_letter(col)].width = width
     ex = stwb.create_sheet('Exceptions')
     ex.append(['STATEMENT ROW', 'TID', 'SIDE', 'STATEMENT AMOUNT', 'LR_SEND_TXN_ID', 'EXCEPTION', 'NARRATION'])
     for item in exceptions: ex.append(item)
@@ -282,7 +316,7 @@ def process(send_path, recv_path, stmt_path, out_path):
         ws.column_dimensions[get_column_letter(col)].width = max(18, len(name)+3)
     ws.freeze_panes = f'A{start_row}'
     stwb.save(out_path)
-    return len(summary), len(exceptions), sum(1 for x in summary.values() if x['credit'] == x['debit'] and x['debit_rows'] and x['credit_rows'])
+    return len(summary), len(exceptions), balanced_count
 
 class App:
     def __init__(self, root):

@@ -52,6 +52,18 @@ jobs:
             Write-Host "PASS: final EXE read $file"
           }
 
+      - name: Smoke-test normal GUI startup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path ".\\dist\\LR_Reconciliation_Tool.exe").Path
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 4
+          $p.Refresh()
+          if ($p.HasExited) { throw "GUI executable exited immediately with code $($p.ExitCode)." }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "PASS: GUI process started and remained running."
+
       - name: Run synthetic end-to-end reconciliation regression test
         run: python tests/test_reconciliation_smoke.py
         shell: cmd

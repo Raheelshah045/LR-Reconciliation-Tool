@@ -146,6 +146,8 @@ Ambiguous/unmatched rows are also reflected in the statement's MATCH STATUS and 
 
 ## Build the standalone EXE
 
+Every source update is regression-tested and packaged by the Windows GitHub Actions workflow before the EXE artifact is used.
+
 The GitHub Actions Windows build packages the application with PyInstaller. The target computer does not need Python or pip installed.
 
 The application keeps runtime dependencies focused on Excel handling and the standard Python GUI/runtime libraries. The EXE is built on the Windows runner because a Windows executable must be packaged on Windows.

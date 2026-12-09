@@ -303,7 +303,7 @@ def locate_known_tid(texts, known_tids, matcher=None):
     if not combined: return '', 'TID NOT FOUND'
     matcher = matcher or TidMatcher(known_tids)
     matches = matcher.candidates(combined)
-    if len(matches) == 1: return matches[0], ''
+    if len(matches) == 1: return next(iter(matches)), ''
     if len(matches) > 1: return '', 'AMBIGUOUS TID'
     labelled = re.search(
         r'\b(?:TID|TXN|TRANSACTION|REF|REFERENCE)\s*[:#=-]?\s*([A-Z0-9][A-Z0-9./_-]{4,})',

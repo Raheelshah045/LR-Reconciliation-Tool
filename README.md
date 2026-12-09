@@ -155,3 +155,8 @@ The application keeps runtime dependencies focused on Excel handling and the sta
 ## Important accuracy note
 
 The tool deliberately avoids guessing when a row contains multiple possible references or when a report reference maps to conflicting records. A reconciliation result is only as reliable as the source identifiers and amounts supplied in the three workbooks. Before using results for posting or accounting decisions, review all rows/groups in Summary and any conditionally generated Exceptions worksheet.
+
+
+## Release build verification
+
+The Windows release workflow validates the packaged executable against real `.xls` and `.xlsb` fixtures plus generated `.xlsx` and `.xlsm` workbooks, then runs the end-to-end reconciliation regression suite before publishing the artifact.

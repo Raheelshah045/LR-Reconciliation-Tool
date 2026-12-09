@@ -353,6 +353,8 @@ def process(send_path, recv_path, stmt_path, out_path):
 
     known_tids = sorted(set(send_by_ag) | set(recv_by_ag), key=lambda x: len(clean_ref(x)), reverse=True)
     tid_matcher = TidMatcher(known_tids)
+    debit_tid_matcher = TidMatcher(recv_by_ag.keys())
+    credit_tid_matcher = TidMatcher(send_by_ag.keys())
 
     # Output workbook has exactly the three working input tabs, Summary and Reconciled.
     for title in ['Send_Report', 'Receive_Report', 'Summary', 'Reconciled', 'Exceptions', 'Outstanding_TIDs', 'Reconciliation_Summary']:
@@ -436,7 +438,8 @@ def process(send_path, recv_path, stmt_path, out_path):
 
         side = 'DEBIT' if debit != 0 else ('CREDIT' if credit != 0 else '')
         side_known_tids = recv_by_ag.keys() if side == 'DEBIT' else (send_by_ag.keys() if side == 'CREDIT' else known_tids)
-        tid, tid_issue = locate_known_tid((narration, comments), side_known_tids, tid_matcher)
+        row_matcher = debit_tid_matcher if side == 'DEBIT' else (credit_tid_matcher if side == 'CREDIT' else tid_matcher)
+        tid, tid_issue = locate_known_tid((narration, comments), side_known_tids, row_matcher)
         matched_key = None
         report_amount = None
         sender_id = None

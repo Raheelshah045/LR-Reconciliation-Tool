@@ -6,6 +6,8 @@ import tempfile
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
+from zipfile import ZipFile
+import lr_reconciliation_tool as tool
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -99,6 +101,23 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="lr_recon_test_") as temp:
         root = Path(temp)
+
+        # Input-format detection: CSV text intake and rejection of non-Excel ZIPs.
+        csv_path = root / "bank_export.csv"
+        csv_path.write_text("DATE,NARRATION,DEBIT,CREDIT\\n2026-12-01,Test,10,0\\n", encoding="utf-8-sig")
+        csv_wb = tool.load_input_workbook(str(csv_path))
+        assert csv_wb.active.max_row == 2 and csv_wb.active.cell(2, 3).value == "10"
+        csv_wb.close()
+
+        fake_xlsx = root / "misnamed.xlsx"
+        with ZipFile(fake_xlsx, "w") as archive:
+            archive.writestr("readme.txt", "not an Excel workbook")
+        try:
+            tool.load_input_workbook(str(fake_xlsx))
+        except ValueError as exc:
+            assert "does not contain the required Excel workbook parts" in str(exc)
+        else:
+            raise AssertionError("A non-Excel ZIP was accepted as an XLSX workbook.")
 
         # Test 1: no-label TID extraction, exact amount matching, debit-first sorting and five tabs.
         case = root / "balanced"

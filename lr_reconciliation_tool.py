@@ -118,7 +118,7 @@ def style_header(ws, row=1):
 
 
 def load_input_workbook(path, data_only=False):
-    """Load modern Excel files with openpyxl and legacy binary .xls with xlrd."""
+    """Load .xls (OLE/BIFF), .xlsx/.xlsm (OOXML ZIP), and .xlsb (BIFF12 ZIP) by content signature. XLSB is converted cell-by-cell for the common reconciliation read path."""
     with open(path, 'rb') as fh:
         signature = fh.read(8)
 

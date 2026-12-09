@@ -234,27 +234,53 @@ def clean_ref(value):
 
 
 class TidMatcher:
-    """Lightweight indexed matcher; avoids scanning all references on every row."""
+    """Aho-Corasick multi-pattern index: O(total ID chars) build, O(text + hits) scan."""
     def __init__(self, known_tids):
-        self.by_clean = {}
+        self.goto = [{}]
+        self.fail = [0]
+        self.output = [[]]
         for tid in known_tids:
             token = clean_ref(tid)
-            if token:
-                self.by_clean.setdefault(token, set()).add(tid)
-        self.max_length = max((len(token) for token in self.by_clean), default=0)
+            if not token:
+                continue
+            state = 0
+            for char in token:
+                nxt = self.goto[state].get(char)
+                if nxt is None:
+                    nxt = len(self.goto)
+                    self.goto[state][char] = nxt
+                    self.goto.append({})
+                    self.fail.append(0)
+                    self.output.append([])
+                state = nxt
+            self.output[state].append(tid)
+
+        from collections import deque
+        queue = deque()
+        for state in self.goto[0].values():
+            queue.append(state)
+        while queue:
+            state = queue.popleft()
+            for char, nxt in self.goto[state].items():
+                queue.append(nxt)
+                fallback = self.fail[state]
+                while fallback and char not in self.goto[fallback]:
+                    fallback = self.fail[fallback]
+                self.fail[nxt] = self.goto[fallback].get(char, 0)
+                self.output[nxt].extend(self.output[self.fail[nxt]])
 
     def candidates(self, text):
-        # IDs may be separated by spaces/punctuation, so join adjacent alphanumeric
-        # fragments and probe a hash set. This uses far less memory than a large trie.
-        parts = re.findall(r'[A-Z0-9]+', str(text).upper())
+        # Same normalization as clean_ref: TID can be embedded among narration,
+        # spaces, slashes, hyphens, or other punctuation.
+        normalized = clean_ref(text)
         found = set()
-        for start in range(len(parts)):
-            combined = ''
-            for part in parts[start:]:
-                combined += part
-                if len(combined) > self.max_length:
-                    break
-                found.update(self.by_clean.get(combined, ()))
+        state = 0
+        for char in normalized:
+            while state and char not in self.goto[state]:
+                state = self.fail[state]
+            state = self.goto[state].get(char, 0)
+            if self.output[state]:
+                found.update(self.output[state])
         return found
 
 

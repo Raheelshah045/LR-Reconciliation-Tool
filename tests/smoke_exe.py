@@ -93,7 +93,25 @@ def assert_balanced_output(wb):
         raise AssertionError("The balanced group is missing from Reconciled.")
 
 
+def test_indexed_tid_matcher():
+    references = [f"TXN{number:09d}" for number in range(1, 3001)]
+    matcher = tool.TidMatcher(references)
+    for number in (1, 77, 1499, 3000):
+        expected = f"TXN{number:09d}"
+        actual, issue = tool.locate_known_tid(
+            (f"settlement narration contains {expected} in the middle", ""),
+            references,
+            matcher,
+        )
+        assert actual == expected and not issue, (expected, actual, issue)
+    actual, issue = tool.locate_known_tid(
+        ("no matching transaction reference here", ""), references, matcher
+    )
+    assert not actual and issue == "TID NOT FOUND"
+
+
 def main():
+    test_indexed_tid_matcher()
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", help="Path to the frozen Windows executable; omit to test Python source.")
     args = parser.parse_args()

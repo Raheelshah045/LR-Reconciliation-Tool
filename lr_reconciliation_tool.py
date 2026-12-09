@@ -270,17 +270,29 @@ class TidMatcher:
                 self.output[nxt].extend(self.output[self.fail[nxt]])
 
     def candidates(self, text):
-        # Same normalization as clean_ref: TID can be embedded among narration,
-        # spaces, slashes, hyphens, or other punctuation.
-        normalized = clean_ref(text)
+        # Keep source offsets while removing separators, so a TID can span
+        # punctuation but cannot be accepted as a substring of a longer ID.
+        raw = str(text).upper()
+        chars, offsets = [], []
+        for index, char in enumerate(raw):
+            if ('A' <= char <= 'Z') or ('0' <= char <= '9'):
+                chars.append(char)
+                offsets.append(index)
         found = set()
         state = 0
-        for char in normalized:
+        for end, char in enumerate(chars):
             while state and char not in self.goto[state]:
                 state = self.fail[state]
             state = self.goto[state].get(char, 0)
-            if self.output[state]:
-                found.update(self.output[state])
+            if not self.output[state]:
+                continue
+            for tid in self.output[state]:
+                start = end - len(clean_ref(tid)) + 1
+                left_ok = start == 0 or not (('A' <= raw[offsets[start] - 1] <= 'Z') or ('0' <= raw[offsets[start] - 1] <= '9'))
+                right_pos = offsets[end] + 1
+                right_ok = right_pos >= len(raw) or not (('A' <= raw[right_pos] <= 'Z') or ('0' <= raw[right_pos] <= '9'))
+                if left_ok and right_ok:
+                    found.add(tid)
         return found
 
 
@@ -290,11 +302,7 @@ def locate_known_tid(texts, known_tids, matcher=None):
     combined = ' | '.join(str(v) for v in texts if v is not None and str(v).strip())
     if not combined: return '', 'TID NOT FOUND'
     matcher = matcher or TidMatcher(known_tids)
-    matches = []
-    for tid in matcher.candidates(combined):
-        token = clean_ref(tid)
-        pattern = r'(?<![A-Z0-9])' + r'[\W_]*'.join(re.escape(ch) for ch in token) + r'(?![A-Z0-9])'
-        if re.search(pattern, combined, re.I): matches.append(tid)
+    matches = matcher.candidates(combined)
     if len(matches) == 1: return matches[0], ''
     if len(matches) > 1: return '', 'AMBIGUOUS TID'
     labelled = re.search(

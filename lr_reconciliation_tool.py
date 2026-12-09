@@ -234,41 +234,29 @@ def clean_ref(value):
 
 
 class TidMatcher:
-    """Aho-Corasick multi-pattern matcher: one pass over each narration."""
+    """Lightweight indexed matcher; avoids scanning all references on every row."""
     def __init__(self, known_tids):
-        self.goto, self.fail, self.output = [{}], [0], [[]]
+        self.by_clean = {}
         for tid in known_tids:
             token = clean_ref(tid)
-            if not token: continue
-            state = 0
-            for char in token:
-                nxt = self.goto[state].get(char)
-                if nxt is None:
-                    nxt = len(self.goto)
-                    self.goto[state][char] = nxt
-                    self.goto.append({}); self.fail.append(0); self.output.append([])
-                state = nxt
-            self.output[state].append(tid)
-        from collections import deque
-        queue = deque(self.goto[0].values())
-        while queue:
-            state = queue.popleft()
-            for char, nxt in self.goto[state].items():
-                queue.append(nxt)
-                fallback = self.fail[state]
-                while fallback and char not in self.goto[fallback]:
-                    fallback = self.fail[fallback]
-                self.fail[nxt] = self.goto[fallback].get(char, 0)
-                self.output[nxt].extend(self.output[self.fail[nxt]])
+            if token:
+                self.by_clean.setdefault(token, set()).add(tid)
+        self.max_length = max((len(token) for token in self.by_clean), default=0)
 
     def candidates(self, text):
-        state, found = 0, set()
-        for char in clean_ref(text):
-            while state and char not in self.goto[state]:
-                state = self.fail[state]
-            state = self.goto[state].get(char, 0)
-            found.update(self.output[state])
+        # IDs may be separated by spaces/punctuation, so join adjacent alphanumeric
+        # fragments and probe a hash set. This uses far less memory than a large trie.
+        parts = re.findall(r'[A-Z0-9]+', str(text).upper())
+        found = set()
+        for start in range(len(parts)):
+            combined = ''
+            for part in parts[start:]:
+                combined += part
+                if len(combined) > self.max_length:
+                    break
+                found.update(self.by_clean.get(combined, ()))
         return found
+
 
 
 def locate_known_tid(texts, known_tids, matcher=None):

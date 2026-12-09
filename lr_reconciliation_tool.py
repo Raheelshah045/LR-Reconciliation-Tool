@@ -309,7 +309,15 @@ def locate_known_tid(texts, known_tids, matcher=None):
         r'\b(?:TID|TXN|TRANSACTION|REF|REFERENCE)\s*[:#=-]?\s*([A-Z0-9][A-Z0-9./_-]{4,})',
         combined, re.I
     )
-    if labelled: return labelled.group(1).strip(' .,/_-'), ''
+    if labelled:
+        candidate = labelled.group(1).strip(' .,/_-')
+        # Do not mistake descriptive words such as "reference" in ordinary
+        # prose ("no matching transaction reference here") for an ID.
+        if header_key(candidate) not in {
+            'TID', 'TXN', 'TRANSACTION', 'REF', 'REFERENCE',
+            'ID', 'NUMBER', 'NO'
+        }:
+            return candidate, ''
     return '', 'TID NOT FOUND'
 
 

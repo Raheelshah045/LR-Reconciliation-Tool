@@ -1,7 +1,7 @@
 """LR Reconciliation Tool - local Excel processing utility.
 Requires: openpyxl (pip install openpyxl)
 """
-import re, os, sys, traceback
+import re, os, sys, traceback, threading
 from collections import defaultdict
 from copy import copy
 from decimal import Decimal, InvalidOperation
@@ -233,31 +233,61 @@ def clean_ref(value):
     return re.sub(r'[^A-Z0-9]', '', norm(value).upper())
 
 
-def locate_known_tid(texts, known_tids):
-    """Find a known report ID anywhere in narration/comments, even without a TID label."""
+class TidMatcher:
+    """Aho-Corasick multi-pattern matcher: one pass over each narration."""
+    def __init__(self, known_tids):
+        self.goto, self.fail, self.output = [{}], [0], [[]]
+        for tid in known_tids:
+            token = clean_ref(tid)
+            if not token: continue
+            state = 0
+            for char in token:
+                nxt = self.goto[state].get(char)
+                if nxt is None:
+                    nxt = len(self.goto)
+                    self.goto[state][char] = nxt
+                    self.goto.append({}); self.fail.append(0); self.output.append([])
+                state = nxt
+            self.output[state].append(tid)
+        from collections import deque
+        queue = deque(self.goto[0].values())
+        while queue:
+            state = queue.popleft()
+            for char, nxt in self.goto[state].items():
+                queue.append(nxt)
+                fallback = self.fail[state]
+                while fallback and char not in self.goto[fallback]:
+                    fallback = self.fail[fallback]
+                self.fail[nxt] = self.goto[fallback].get(char, 0)
+                self.output[nxt].extend(self.output[self.fail[nxt]])
+
+    def candidates(self, text):
+        state, found = 0, set()
+        for char in clean_ref(text):
+            while state and char not in self.goto[state]:
+                state = self.fail[state]
+            state = self.goto[state].get(char, 0)
+            found.update(self.output[state])
+        return found
+
+
+def locate_known_tid(texts, known_tids, matcher=None):
+    """Find report IDs in narration using the prebuilt index."""
     combined = ' | '.join(str(v) for v in texts if v is not None and str(v).strip())
-    if not combined:
-        return '', 'TID NOT FOUND'
+    if not combined: return '', 'TID NOT FOUND'
+    matcher = matcher or TidMatcher(known_tids)
     matches = []
-    for tid in known_tids:
+    for tid in matcher.candidates(combined):
         token = clean_ref(tid)
-        if not token:
-            continue
-        # Permit spaces/punctuation between ID characters, but require token boundaries.
         pattern = r'(?<![A-Z0-9])' + r'[\W_]*'.join(re.escape(ch) for ch in token) + r'(?![A-Z0-9])'
-        if re.search(pattern, combined, re.I):
-            matches.append(tid)
-    if len(matches) == 1:
-        return matches[0], ''
-    if len(matches) > 1:
-        return '', 'AMBIGUOUS TID'
-    # A labelled but report-unknown reference is retained for an unmatched Summary item.
+        if re.search(pattern, combined, re.I): matches.append(tid)
+    if len(matches) == 1: return matches[0], ''
+    if len(matches) > 1: return '', 'AMBIGUOUS TID'
     labelled = re.search(
         r'\b(?:TID|TXN|TRANSACTION|REF|REFERENCE)\s*[:#=-]?\s*([A-Z0-9][A-Z0-9./_-]{4,})',
         combined, re.I
     )
-    if labelled:
-        return labelled.group(1).strip(' .,/_-'), ''
+    if labelled: return labelled.group(1).strip(' .,/_-'), ''
     return '', 'TID NOT FOUND'
 
 
@@ -322,6 +352,7 @@ def process(send_path, recv_path, stmt_path, out_path):
             recv_by_ag.setdefault(tid, []).append((key, recv.cell(rr, r_amt).value))
 
     known_tids = sorted(set(send_by_ag) | set(recv_by_ag), key=lambda x: len(clean_ref(x)), reverse=True)
+    tid_matcher = TidMatcher(known_tids)
 
     # Output workbook has exactly the three working input tabs, Summary and Reconciled.
     for title in ['Send_Report', 'Receive_Report', 'Summary', 'Reconciled', 'Exceptions', 'Outstanding_TIDs', 'Reconciliation_Summary']:
@@ -405,7 +436,7 @@ def process(send_path, recv_path, stmt_path, out_path):
 
         side = 'DEBIT' if debit != 0 else ('CREDIT' if credit != 0 else '')
         side_known_tids = recv_by_ag.keys() if side == 'DEBIT' else (send_by_ag.keys() if side == 'CREDIT' else known_tids)
-        tid, tid_issue = locate_known_tid((narration, comments), side_known_tids)
+        tid, tid_issue = locate_known_tid((narration, comments), side_known_tids, tid_matcher)
         matched_key = None
         report_amount = None
         sender_id = None
@@ -569,7 +600,10 @@ class App:
             tk.Button(row, text='Browse', command=lambda k=key: self.pick(k), width=9).pack(side='right')
         self.status = tk.StringVar(value='Ready. Files are processed locally on this computer.')
         tk.Label(root, textvariable=self.status, wraplength=590, fg='#444').pack(pady=12)
-        tk.Button(root, text='PROCESS & SAVE OUTPUT', command=self.run, bg='#117ABF', fg='white', font=('Segoe UI', 11, 'bold'), padx=18, pady=9).pack(pady=8)
+        self.progress = ttk.Progressbar(root, mode='indeterminate', length=360)
+        self.progress.pack(pady=(0, 5))
+        self.process_button = tk.Button(root, text='PROCESS & SAVE OUTPUT', command=self.run, bg='#117ABF', fg='white', font=('Segoe UI', 11, 'bold'), padx=18, pady=9)
+        self.process_button.pack(pady=8)
         tk.Label(root, text='Original raw statement is preserved; reports and summary are added as separate sheets.', fg='#666', font=('Segoe UI', 8)).pack(side='bottom', pady=12)
     def pick(self, key):
         p = filedialog.askopenfilename(filetypes=[('Excel workbooks','*.xls *.xlsb *.xlsx *.xlsm')])
@@ -580,14 +614,28 @@ class App:
             messagebox.showwarning('Missing file','Please select all three Excel files.'); return
         out = filedialog.asksaveasfilename(defaultextension='.xlsx', initialfile='LR_Reconciliation_Output.xlsx', filetypes=[('Excel workbook','*.xlsx')])
         if not out: return
+        self.process_button.config(state='disabled')
+        self.status.set('Loading workbooks and building transaction index...')
+        self.progress.start(12)
+        threading.Thread(target=self._process_worker, args=(vals, out), daemon=True).start()
+
+    def _process_worker(self, vals, out):
         try:
-            self.status.set('Processing... please wait.'); self.root.update_idletasks()
-            groups, outstanding, reconciled, ambiguous = process(vals['send'], vals['receive'], vals['statement'], out)
-            self.status.set(f'Completed. Groups: {groups} | Summary: {outstanding} | Reconciled: {reconciled} | Ambiguous: {ambiguous}')
-            messagebox.showinfo('Completed', f'Output saved:\n{out}\n\nTransaction groups: {groups}\nSummary (outstanding): {outstanding}\nReconciled: {reconciled}\nAmbiguous rows: {ambiguous}')
-        except Exception as e:
+            result = process(vals['send'], vals['receive'], vals['statement'], out)
+            self.root.after(0, self._process_finished, out, result, None)
+        except Exception as exc:
+            self.root.after(0, self._process_finished, out, None, (str(exc), traceback.format_exc()))
+
+    def _process_finished(self, out, result, error):
+        self.progress.stop()
+        self.process_button.config(state='normal')
+        if error:
             self.status.set('Processing failed. See error details.')
-            messagebox.showerror('Processing error', f'{e}\n\n{traceback.format_exc()}')
+            messagebox.showerror('Processing error', error[0] + '\n\n' + error[1])
+            return
+        groups, outstanding, reconciled, ambiguous = result
+        self.status.set(f'Completed. Groups: {groups} | Summary: {outstanding} | Reconciled: {reconciled} | Ambiguous: {ambiguous}')
+        messagebox.showinfo('Completed', f'Output saved:\n{out}\n\nTransaction groups: {groups}\nSummary (outstanding): {outstanding}\nReconciled: {reconciled}\nAmbiguous rows: {ambiguous}')
 
 if __name__ == '__main__':
     # CI validation: execute the complete reconciliation pipeline inside the frozen EXE.

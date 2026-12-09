@@ -104,7 +104,7 @@ def main():
 
         # Input-format detection: CSV text intake and rejection of non-Excel ZIPs.
         csv_path = root / "bank_export.csv"
-        csv_path.write_text("DATE,NARRATION,DEBIT,CREDIT\\n2026-12-01,Test,10,0\\n", encoding="utf-8-sig")
+        csv_path.write_text("DATE,NARRATION,DEBIT,CREDIT\n2026-12-01,Test,10,0\n", encoding="utf-8-sig")
         csv_wb = tool.load_input_workbook(str(csv_path))
         assert csv_wb.active.max_row == 2 and csv_wb.active.cell(2, 3).value == "10"
         csv_wb.close()

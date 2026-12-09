@@ -7,9 +7,9 @@ from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
 from zipfile import ZipFile
-import lr_reconciliation_tool as tool
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import lr_reconciliation_tool as tool
 
 
 def make_workbooks(folder, credit_amount=250.50, receive_rows=None, statement_rows=None):

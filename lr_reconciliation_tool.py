@@ -152,32 +152,74 @@ def load_input_workbook(path, data_only=False):
             raise ValueError(f"The .xls file contains no worksheets: {os.path.basename(path)}")
         return wb
 
-    # XLSB is Excel's binary workbook format (BIFF12 inside a ZIP container).
-    if path.lower().endswith('.xlsb'):
-        try:
-            wb = Workbook()
-            wb.remove(wb.active)
-            with open_xlsb(path) as binary_wb:
-                for sheet_name in binary_wb.sheets:
-                    ws = wb.create_sheet(sheet_name[:31])
-                    with binary_wb.get_sheet(sheet_name) as binary_sheet:
-                        for row_idx, row in enumerate(binary_sheet.rows(), start=1):
-                            for col_idx, cell in enumerate(row, start=1):
-                                ws.cell(row_idx, col_idx, cell.v)
-            if not wb.sheetnames:
-                raise ValueError(f"The .xlsb file contains no worksheets: {os.path.basename(path)}")
-            return wb
-        except Exception as exc:
-            raise ValueError(f"Invalid or unreadable .xlsb workbook: {os.path.basename(path)}. Details: {exc}") from exc
-
-    # XLSX/XLSM are ZIP-based Office Open XML workbooks.
+    # XLSB is a ZIP container too. Detect it by its internal workbook.bin
+    # part, not by filename extension (bank exports are sometimes misnamed).
     if signature[:2] == b'PK':
         try:
-            return load_workbook(path, data_only=data_only)
-        except (BadZipFile, OSError, ValueError, KeyError) as exc:
+            from zipfile import ZipFile
+            with ZipFile(path, 'r') as archive:
+                members = set(archive.namelist())
+        except BadZipFile as exc:
             raise ValueError(
-                f"'{os.path.basename(path)}' has an Excel ZIP signature but is not a valid "
-                f"XLSX/XLSM workbook. Re-save it from Excel as .xlsx. Details: {exc}"
+                f"'{os.path.basename(path)}' is a damaged ZIP-based Excel file. "
+                "The file may be incomplete or corrupt. Export it again from the source system."
+            ) from exc
+
+        if 'xl/workbook.bin' in members:
+            try:
+                wb = Workbook()
+                wb.remove(wb.active)
+                with open_xlsb(path) as binary_wb:
+                    for sheet_name in binary_wb.sheets:
+                        ws = wb.create_sheet(sheet_name[:31])
+                        with binary_wb.get_sheet(sheet_name) as binary_sheet:
+                            for row_idx, row in enumerate(binary_sheet.rows(), start=1):
+                                for col_idx, cell in enumerate(row, start=1):
+                                    ws.cell(row_idx, col_idx, cell.v)
+                if not wb.sheetnames:
+                    raise ValueError("The XLSB archive contains no worksheets.")
+                return wb
+            except Exception as exc:
+                raise ValueError(
+                    f"'{os.path.basename(path)}' is recognized as XLSB but could not be read. "
+                    f"Details: {exc}"
+                ) from exc
+
+        # XLSX/XLSM are ZIP-based Office Open XML workbooks.
+        if 'xl/workbook.xml' in members and '[Content_Types].xml' in members:
+            try:
+                return load_workbook(path, data_only=data_only)
+            except (BadZipFile, OSError, ValueError, KeyError) as exc:
+                raise ValueError(
+                    f"'{os.path.basename(path)}' contains an XLSX/XLSM workbook structure "
+                    f"but it could not be opened. It may be damaged or password protected. Details: {exc}"
+                ) from exc
+
+        # Do not pass arbitrary ZIP files to openpyxl: report exactly what is missing.
+        raise ValueError(
+            f"'{os.path.basename(path)}' is a ZIP file but does not contain the required "
+            "Excel workbook parts (xl/workbook.xml for XLSX/XLSM or xl/workbook.bin for XLSB). "
+            "The file may be a non-Excel export renamed with an .xlsx extension."
+        )
+
+    # Some exports use .csv/.txt extensions (or are incorrectly named).
+    # Accept plain UTF-8/UTF-16 CSV/TSV as a single-sheet input workbook.
+    if path.lower().endswith(('.csv', '.txt', '.tsv')) or b'\x00' in signature:
+        import csv
+        try:
+            with open(path, 'r', encoding='utf-8-sig', newline='') as source:
+                sample = source.read(8192)
+                source.seek(0)
+                dialect = csv.Sniffer().sniff(sample, delimiters=',;\\t|')
+                wb = Workbook()
+                ws = wb.active
+                ws.title = os.path.splitext(os.path.basename(path))[0][:31] or 'Sheet1'
+                for row in csv.reader(source, dialect):
+                    ws.append(row)
+                return wb
+        except (UnicodeError, csv.Error, OSError) as exc:
+            raise ValueError(
+                f"'{os.path.basename(path)}' is not a readable CSV/TSV text export. Details: {exc}"
             ) from exc
 
     raise ValueError(

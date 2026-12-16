@@ -90,31 +90,57 @@ def extract_tid_from_known(*texts, known_tids=()):
 
 def copy_sheet(src, dest, title):
     out = dest.create_sheet(title)
-    for row in src.iter_rows():
-        for cell in row:
-            c = out.cell(cell.row, cell.column, cell.value)
-            if cell.has_style:
-                c.font = copy(cell.font); c.fill = copy(cell.fill); c.border = copy(cell.border)
-                c.alignment = copy(cell.alignment); c.number_format = cell.number_format
-                c.protection = copy(cell.protection)
+    max_row, max_col = used_bounds(src)
+    # Iterate only cells actually stored by openpyxl. iter_rows() over a sheet
+    # whose formatting extends to Excel's final row can create millions of
+    # empty cells and make the EXE appear permanently stuck.
+    for cell in src._cells.values():
+        if cell.row > max_row or cell.column > max_col:
+            continue
+        if cell.value is None and not cell.has_style:
+            continue
+        c = out.cell(cell.row, cell.column, cell.value)
+        if cell.has_style:
+            c.font = copy(cell.font); c.fill = copy(cell.fill); c.border = copy(cell.border)
+            c.alignment = copy(cell.alignment); c.number_format = cell.number_format
+            c.protection = copy(cell.protection)
     for k, d in src.column_dimensions.items():
-        out.column_dimensions[k].width = d.width
-        out.column_dimensions[k].hidden = d.hidden
+        if src.column_dimensions.get(k) and d.width is not None:
+            out.column_dimensions[k].width = d.width
+            out.column_dimensions[k].hidden = d.hidden
     for k, d in src.row_dimensions.items():
-        if d.height: out.row_dimensions[k].height = d.height
+        if d.height and d.index <= max_row:
+            out.row_dimensions[k].height = d.height
     out.freeze_panes = src.freeze_panes
     out.sheet_view.showGridLines = src.sheet_view.showGridLines
     return out
 
+def used_bounds(ws):
+    """Return the last row/column containing an actual value, ignoring formatting-only ranges."""
+    max_row = 0
+    max_col = 0
+    for cell in ws._cells.values():
+        if cell.value is not None:
+            if cell.row > max_row:
+                max_row = cell.row
+            if cell.column > max_col:
+                max_col = cell.column
+    return max_row, max_col
+
+
 def style_header(ws, row=1):
     fill = PatternFill('solid', fgColor='117ABF')
-    for c in ws[row]:
+    _, max_col = used_bounds(ws)
+    for col in range(1, max_col + 1):
+        c = ws.cell(row, col)
         if c.value is not None:
             c.fill = fill; c.font = Font(color='FFFFFF', bold=True)
             c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
     ws.row_dimensions[row].height = 30
     ws.freeze_panes = f'A{row+1}'
-    ws.auto_filter.ref = ws.dimensions
+    max_row, max_col = used_bounds(ws)
+    if max_row and max_col:
+        ws.auto_filter.ref = f'A{row}:{get_column_letter(max_col)}{max_row}'
 
 
 def load_input_workbook(path, data_only=False):
@@ -344,15 +370,17 @@ def process(send_path, recv_path, stmt_path, out_path):
 
     # Keep every candidate. Duplicate AG references are not silently resolved by
     # taking the first row: they are treated as ambiguous unless all rows agree.
+    send_last_row, _ = used_bounds(send)
+    recv_last_row, _ = used_bounds(recv)
     recv_by_send = {}
-    for rr in range(r_header_row + 1, recv.max_row + 1):
+    for rr in range(r_header_row + 1, recv_last_row + 1):
         key = norm(recv.cell(rr, r_key).value)
         value = norm(recv.cell(rr, r_ag).value)
         if key and value:
             recv_by_send.setdefault(key, set()).add(value)
 
     send_by_key = {}
-    for rr in range(s_header_row + 1, send.max_row + 1):
+    for rr in range(s_header_row + 1, send_last_row + 1):
         key = norm(send.cell(rr, s_key).value)
         if key:
             send_by_key.setdefault(key, []).append({
@@ -361,7 +389,7 @@ def process(send_path, recv_path, stmt_path, out_path):
             })
 
     send_ag_by_key = {}
-    for rr in range(s_header_row + 1, send.max_row + 1):
+    for rr in range(s_header_row + 1, send_last_row + 1):
         key = norm(send.cell(rr, s_key).value)
         value = norm(send.cell(rr, s_ag).value)
         if key and value:
@@ -375,7 +403,7 @@ def process(send_path, recv_path, stmt_path, out_path):
                 send_by_ag.setdefault(tid, []).append((key, record['amount']))
 
     recv_by_ag = {}
-    for rr in range(r_header_row + 1, recv.max_row + 1):
+    for rr in range(r_header_row + 1, recv_last_row + 1):
         tid = norm(recv.cell(rr, r_ag).value)
         key = norm(recv.cell(rr, r_key).value)
         if tid and key:
@@ -394,7 +422,7 @@ def process(send_path, recv_path, stmt_path, out_path):
     out_recv = copy_sheet(recv, stwb, 'Receive_Report')
 
     out_send.cell(s_header_row, s_ag).value = 'AG_SEND_TXN_ID'
-    for rr in range(s_header_row + 1, out_send.max_row + 1):
+    for rr in range(s_header_row + 1, send_last_row + 1):
         key = norm(out_send.cell(rr, s_key).value)
         values = recv_by_send.get(key, set()) if key else set()
         if len(values) == 1:
@@ -404,7 +432,7 @@ def process(send_path, recv_path, stmt_path, out_path):
 
     recv_out_col = 13
     out_recv.cell(r_header_row, recv_out_col).value = 'AG_SEND_TXN_ID'
-    for rr in range(r_header_row + 1, out_recv.max_row + 1):
+    for rr in range(r_header_row + 1, recv_last_row + 1):
         key = norm(out_recv.cell(rr, r_key).value)
         values = send_ag_by_key.get(key, set()) if key else set()
         out_recv.cell(rr, recv_out_col).value = next(iter(values)) if len(values) == 1 else None
@@ -449,6 +477,7 @@ def process(send_path, recv_path, stmt_path, out_path):
         ws.cell(header_row, next_col).value = name
         next_col += 1
 
+    statement_last_row, _ = used_bounds(ws)
     groups = defaultdict(lambda: {
         'debit': Decimal('0'), 'credit': Decimal('0'),
         'debit_rows': 0, 'credit_rows': 0, 'tids': set(),
@@ -457,7 +486,7 @@ def process(send_path, recv_path, stmt_path, out_path):
     ambiguous_rows = []
     total_data_rows = 0
 
-    for row in range(start_row, ws.max_row + 1):
+    for row in range(start_row, statement_last_row + 1):
         narration = ws.cell(row, narration_col).value
         comments = ws.cell(row, comments_col).value if comments_col else None
         debit = num(ws.cell(row, debit_col).value)
@@ -533,9 +562,9 @@ def process(send_path, recv_path, stmt_path, out_path):
 
     # Debit first, then Credit, then zero/blank-side rows. Stable sorting retains
     # the original order within each section and leaves no blank separator rows.
-    max_col = ws.max_column
+    _, max_col = used_bounds(ws)
     ordered_rows = []
-    for row in range(start_row, ws.max_row + 1):
+    for row in range(start_row, statement_last_row + 1):
         values = [ws.cell(row, col).value for col in range(1, max_col + 1)]
         if not any(value is not None for value in values):
             continue
@@ -547,7 +576,7 @@ def process(send_path, recv_path, stmt_path, out_path):
     for offset, (_, _, values) in enumerate(ordered_rows, start=start_row):
         for col, value in enumerate(values, start=1):
             ws.cell(offset, col).value = value
-    for row in range(start_row + len(ordered_rows), ws.max_row + 1):
+    for row in range(start_row + len(ordered_rows), statement_last_row + 1):
         for col in range(1, max_col + 1):
             ws.cell(row, col).value = None
 
@@ -614,7 +643,7 @@ def process(send_path, recv_path, stmt_path, out_path):
         cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
         ws.column_dimensions[get_column_letter(col)].width = max(18, len(name) + 3)
     ws.freeze_panes = f'A{start_row}'
-    ws.auto_filter.ref = ws.dimensions
+    ws.auto_filter.ref = f'A{header_row}:{get_column_letter(max_col)}{start_row + max(0, len(ordered_rows) - 1)}'
     stwb.save(out_path)
     return len(groups), summary_count, reconciled_count, len(ambiguous_rows)
 

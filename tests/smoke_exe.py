@@ -145,6 +145,21 @@ def main():
         assert_balanced_output(wb)
         wb.close()
 
+        # Test 1A: formatting-only cells far below real data must not make
+        # the frozen application scan/copy tens of thousands of empty rows.
+        case = root / "inflated_dimensions"
+        case.mkdir()
+        paths = make_workbooks(case)
+        from openpyxl.styles import PatternFill
+        for workbook_path in paths[:3]:
+            formatted = load_workbook(workbook_path)
+            formatted.active.cell(100000, 20).fill = PatternFill("solid", fgColor="EEEEEE")
+            formatted.save(workbook_path)
+            formatted.close()
+        wb = run_tool(executable, paths)
+        assert_balanced_output(wb)
+        wb.close()
+
         # Test 1B: report headers may have title rows and common spacing/label variants.
         case = root / "header_variants"
         case.mkdir()
